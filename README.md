@@ -61,6 +61,8 @@ npm run install:local
 $env:GROUPFERRY_AGENT_TOKEN="<宿主生成>"; .\scripts\start-runner.ps1 -Server http://127.0.0.1:8788 -Mode live -ConfirmLive -VerboseOutput
 ```
 
+「从微信同步」需要真实执行端：本机 `-Mode live` 在线即可，或在「远程中继」里配好并在远端跑真实执行端。远端处于`演练`模式时同步按钮会禁用，并提示原因。
+
 执行端遇到「存储空间不足」或「请重新登录」弹窗时，只点该弹窗允许的处理按钮（如「知道了」「进入微信」），不会点「退出登录」；扫码登录探测会把强制重新登录识别为登录流程，而不是已登录。
 
 8788 被占用时宿主会改用随机回环端口，务必以「群」页显示的真实地址为准。`allow_live_send` 默认关闭，必须在面板里显式开启；执行端仍需要 `-ConfirmLive` 才会真实发送。只跑演练时用 `.\scripts\start-runner.ps1 -Mode simulated`。

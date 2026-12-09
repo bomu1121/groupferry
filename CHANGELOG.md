@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix the 从微信同步 availability check: a live runner on the same machine now enables the button without a relay, and a remote relay agent running in simulated mode no longer enables it. The disabled hint now names the actual reason (start a live runner locally or configure a relay).
+- Add `npm run test:unit` for the sync-routing helper; `npm run verify` now runs it before the SDK and build gates.
+
 - Clear WeChat's blocking notices before scanning, sending or probing login. A disk-space notice is acknowledged through 知道了/确定/好的/关闭; a forced re-login notice clicks 进入微信 so the existing QR login flow can take over. Labels such as 退出登录 are never clicked, and a notice without a reachable button is closed with Escape only when it sits in the central band.
 - Treat a visible main window that says 为了你的账号安全，请重新登录 as a login state, not as logged in: the probe now handles the notice and retries instead of returning `logged_in`.
 
