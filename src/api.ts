@@ -14,7 +14,7 @@ import type {
   TargetGroup,
   WatchGroup,
   WeChatLocalStatus
-} from "./types";
+} from "./types";import { chunkIds } from "./lib/avatarBatches";
 
 export class ApiError extends Error {
   status: number;
@@ -327,7 +327,10 @@ export async function groupsWithAvatars(): Promise<{ items: TargetGroup[] }> {
     };
   }
   try {
-    const data = await api.groupAvatars(pending.map((group) => group.id));
+    const data: Record<string, { mime: string; base64: string }> = {};
+    for (const batch of chunkIds(pending.map((group) => group.id))) {
+      Object.assign(data, await api.groupAvatars(batch));
+    }
     for (const group of pending) {
       const avatar = data[group.id];
       if (avatar?.base64) {
