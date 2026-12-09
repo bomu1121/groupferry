@@ -8,5 +8,6 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 *.log
+scripts/runner-autostart.cmd
 .DS_Store
 Thumbs.db
