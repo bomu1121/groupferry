@@ -38,6 +38,32 @@ _GROUP_PREVIEW = re.compile(
     r"^\[[^\]]{1,12}条\]|^[^:：]{1,32}[:：]|群里|群聊|加入了群|撤回了一条消息|拍了拍"
 )
 _MERGE_ACTION_WORDS = ("合并转发", "合并", "转发")
+# A scan opens every group-like session row to read its header, so it is
+# bounded by the host's 3-minute sync timeout rather than by a hard row count.
+MAX_SCAN_GROUPS = 120
+MAX_SCAN_PAGES = 14
+SCAN_BUDGET_SECONDS = 150.0
+SCAN_IDLE_PAGES = 2
+
+
+def scan_stop_reason(
+    page: int, groups_found: int, idle_pages: int, elapsed: float
+) -> str:
+    """Decide whether the group scan should stop after this page.
+
+    The host gives a sync request three minutes, so a long list must stop on
+    a time budget and still return what it has instead of running into a
+    timeout with nothing to show.
+    """
+    if groups_found >= MAX_SCAN_GROUPS:
+        return "limit"
+    if idle_pages >= SCAN_IDLE_PAGES:
+        return "idle"
+    if elapsed >= SCAN_BUDGET_SECONDS:
+        return "budget"
+    if page + 1 >= MAX_SCAN_PAGES:
+        return "pages"
+    return ""
 _FORWARD_SEND_WORDS = ("发送", "确定", "完成")
 
 # WeChat can be covered by modal notices from another guard process (disk
@@ -2358,15 +2384,22 @@ class VisualAdapter:
         groups: list[str] = []
         seen_previews: set[str] = set()
         self._group_avatars = {}
-        empty_pages = 0
-        for page in range(2):
+        started = time.monotonic()
+        idle_pages = 0
+        for page in range(MAX_SCAN_PAGES):
             image = self._grab(rect)
             items = self._ocr_items(image, origin=(left, top))
             candidates = self._group_candidates(items, rect)
             new_candidates = 0
+            found_before = len(groups)
             for item in candidates:
                 key = _normalize(str(item["text"]))
-                if not key or key in seen_previews:
+                if not key:
+                    continue
+                if key in seen_previews:
+                    # Two groups can share an identical preview line; the row
+                    # carries nothing else to tell them apart before opening.
+                    self._record("groups.duplicate_preview", text=key)
                     continue
                 seen_previews.add(key)
                 new_candidates += 1
@@ -2385,15 +2418,28 @@ class VisualAdapter:
                     self._record("groups.found", name=name, header=header)
                 elif header:
                     self._record("groups.rejected", header=header)
-                if len(groups) >= 24:
+                if len(groups) >= MAX_SCAN_GROUPS:
                     break
-            self._record("groups.scan", page=page + 1, candidates=new_candidates, found=len(groups))
-            if len(groups) >= 24:
+                if time.monotonic() - started >= SCAN_BUDGET_SECONDS:
+                    break
+            idle_pages = (
+                0
+                if new_candidates or len(groups) > found_before
+                else idle_pages + 1
+            )
+            stop = scan_stop_reason(
+                page, len(groups), idle_pages, time.monotonic() - started
+            )
+            self._record(
+                "groups.scan",
+                page=page + 1,
+                candidates=new_candidates,
+                found=len(groups),
+                stop=stop,
+            )
+            if stop:
                 break
-            empty_pages = 0 if new_candidates else empty_pages + 1
-            if empty_pages >= 1:
-                break
-            self._wheel(list_x, top + int(height * 0.45), 3)
+            self._wheel(list_x, top + int(height * 0.45), 5)
             time.sleep(0.75)
 
         self._wheel(list_x, top + int(height * 0.45), -20)
