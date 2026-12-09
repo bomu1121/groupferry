@@ -130,6 +130,50 @@ export interface RunnerInfo {
   agents: Agent[];
   command: string;
   setup_command: string;
+  relay: RelayInfo;
+}
+
+export interface RelayInfo {
+  enabled: boolean;
+  url: string;
+  room: string;
+  runner_code: string;
+  connected?: boolean;
+  last_ok_at?: string;
+  last_error?: string;
+  expires_at?: string;
+  expires_in_seconds?: number;
+  agent_online?: boolean;
+  agent_last_seen_at?: string;
+  agent_name?: string;
+  agent_mode?: string;
+  agent_login?: boolean;
+  remote_command: string;
+}
+
+export interface LoginStatus {
+  session_id: string;
+  status:
+    | "idle"
+    | "waiting_agent"
+    | "starting_wechat"
+    | "qr_ready"
+    | "scanned"
+    | "logged_in"
+    | "expired"
+    | "failed"
+    | "cancelled";
+  message: string;
+  active: boolean;
+  has_image: boolean;
+  image_base64: string;
+  image_hash: string;
+  width: number;
+  height: number;
+  agent_id: string;
+  started_at: string;
+  updated_at: string;
+  expires_in_seconds: number;
 }
 
 export const api = {
@@ -151,6 +195,13 @@ export const api = {
   setAllowLive: (enabled: boolean) =>
     runnerCall<{ allow_live_send: boolean }>("setAllowLive", { enabled }),
   regenerateToken: () => runnerCall<{ agent_token: string }>("regenerateToken"),
+  loginStatus: () => runnerCall<LoginStatus>("loginStatus"),
+  loginStart: () => runnerCall<LoginStatus>("loginStart"),
+  loginCancel: () => runnerCall<LoginStatus>("loginCancel"),
+  configureRelay: (url: string, enabled: boolean) =>
+    runnerCall<RelayInfo>("configureRelay", { url, enabled }),
+  createPairing: (name: string) =>
+    runnerCall<RelayInfo>("createPairing", { name }),
 
   clips: () => readCall<{ items: Clip[] }>("clips"),
   addTextClip: (text: string) =>

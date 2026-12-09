@@ -2,8 +2,8 @@
  * shell.css, so this file must not redefine theme tokens. */
 
 :root {
-  --serif: "Newsreader", "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
-  --mono: "Bricolage Grotesque", "Cascadia Code", Consolas, monospace;
+  --serif: var(--shell-font);
+  --mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 

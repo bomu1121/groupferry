@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ArrowRight,
   ChevronDown,
   ChevronUp,
   CirclePause,
@@ -8,6 +9,7 @@ import {
   FileText,
   History,
   Image as ImageIcon,
+  ListChecks,
   Play,
   RefreshCw,
   RotateCcw,
@@ -272,11 +274,25 @@ export function RecordsPage({
           {loading && !selectedBatch ? (
             <Spinner label="载入记录" />
           ) : !selectedBatch ? (
-            <EmptyState
-              icon={<History size={24} />}
-              title="还没发过东西"
-              description="去「转发」页放点内容，勾几个群发一次。这里会留下每个群的结果。"
-            />
+            <div className="record-empty-layout">
+              <EmptyState
+                icon={<History size={24} />}
+                title="还没发过东西"
+                description="去「转发」页放点内容，勾几个群发一次。这里会留下每个群的结果。"
+              />
+              <aside className="record-empty-guide" aria-label="记录说明">
+                <div className="record-empty-guide-head">
+                  <ListChecks size={15} />
+                  <strong>发出之后</strong>
+                </div>
+                <ol>
+                  <li><span>01</span><div><strong>看送达</strong><p>每个群单独记结果，失败的会留下原因。</p></div></li>
+                  <li><span>02</span><div><strong>跟过程</strong><p>执行端每一步都有时间线，不用猜卡在哪。</p></div></li>
+                  <li><span>03</span><div><strong>可重试</strong><p>失败群可以重发，未送达的部分可以重建。</p></div></li>
+                </ol>
+                <span className="record-empty-next">下一次发送后回来这里 <ArrowRight size={13} /></span>
+              </aside>
+            </div>
           ) : (
             <>
               <header className="view-head record-head">

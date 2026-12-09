@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Check,
+  CheckCircle2,
   EyeOff,
   Image as ImageIcon,
   Images,
   Plus,
+  Radio,
   RefreshCw,
+  ScanLine,
   Search,
   Send,
   Trash2,
@@ -18,6 +21,38 @@ import { cn, formatBytes, formatTime, relativeTime } from "../utils";
 import { Button, EmptyState, IconButton, Modal, Spinner, Toggle } from "../components/UI";
 
 type Notify = (message: string, kind?: "success" | "error" | "info") => void;
+
+function HarvestGuide({ online }: { online: boolean }) {
+  return (
+    <aside className="harvest-guide" aria-label="巡群说明">
+      <div className="harvest-guide-head">
+        <ScanLine size={15} />
+        <strong>巡群怎么工作</strong>
+      </div>
+      <ol>
+        <li>
+          <span>01</span>
+          <div><strong>只巡盯住的群</strong><p>执行端按间隔翻群里的新图片，不会动其他会话。</p></div>
+        </li>
+        <li>
+          <span>02</span>
+          <div><strong>重复图会合并</strong><p>同一张图被多个群发过，只保留一份并标出见过几次。</p></div>
+        </li>
+        <li>
+          <span>03</span>
+          <div><strong>选中再转发</strong><p>图片先留在图库，选中后才进入转发素材篮。</p></div>
+        </li>
+      </ol>
+      <div className="harvest-guide-status">
+        <span className={cn(online ? "is-ok" : "is-warn")}>
+          {online ? <CheckCircle2 size={13} /> : <Radio size={13} />}
+          {online ? "微信端在线" : "微信端离线，会排队"}
+        </span>
+        <span>自动巡群可以随时在左侧关闭。</span>
+      </div>
+    </aside>
+  );
+}
 
 export function HarvestPage({
   dashboard,
@@ -329,7 +364,7 @@ export function HarvestPage({
               <header className="view-head harvest-head">
                 <div>
                   <h1>拾图</h1>
-                  <p>盯住几个群，把别人发过的弔图收回来。这里能看出哪张已经有人发过，选中就能直接拿去转发。</p>
+                  <p>盯住几个群，把值得留下的图片收回来；已经有人发过的会标出来，选中就能直接转去转发。</p>
                 </div>
                 <div className="view-actions harvest-actions">
                   <div className="harvest-seg" role="group" aria-label="筛图">
@@ -404,12 +439,15 @@ export function HarvestPage({
                 {loading && !data ? (
                   <Spinner label="正在翻图" />
                 ) : !groups.length ? (
-                  <EmptyState
-                    icon={<UsersRound size={24} />}
-                    title="先挑几个群盯着"
-                    description="把常发弔图的群加进来，微信端会按间隔去翻新图。"
-                    action={<Button variant="primary" onClick={() => void openAdd()}><Plus size={14} /> 添加群</Button>}
-                  />
+                  <div className="harvest-empty-layout">
+                    <EmptyState
+                      icon={<UsersRound size={24} />}
+                      title="先挑几个群盯着"
+                      description="把常发弔图的群加进来，微信端会按间隔去翻新图。"
+                      action={<Button variant="primary" onClick={() => void openAdd()}><Plus size={14} /> 添加群</Button>}
+                    />
+                    <HarvestGuide online={online} />
+                  </div>
                 ) : images.length ? (
                   <>
                     <div className="harvest-section-head">
@@ -476,16 +514,19 @@ export function HarvestPage({
                     </div>
                   </>
                 ) : (
-                  <EmptyState
-                    icon={<ImageIcon size={24} />}
-                    title={scope === "new" ? "没有新图" : "还没收到图"}
-                    description={
-                      scope === "new"
-                        ? "新收的图都处理过了。切回「全部」看看图库。"
-                        : "让微信端现在去巡一轮，或者再等一会儿。"
-                    }
-                    action={<Button onClick={() => void scanNow()}><RefreshCw size={14} /> 现在巡一遍</Button>}
-                  />
+                  <div className="harvest-empty-layout">
+                    <EmptyState
+                      icon={<ImageIcon size={24} />}
+                      title={scope === "new" ? "没有新图" : "还没收到图"}
+                      description={
+                        scope === "new"
+                          ? "新收的图都处理过了。切回「全部」看看图库。"
+                          : "让微信端现在去巡一轮，或者再等一会儿。"
+                      }
+                      action={<Button onClick={() => void scanNow()}><RefreshCw size={14} /> 现在巡一遍</Button>}
+                    />
+                    <HarvestGuide online={online} />
+                  </div>
                 )}
               </div>
             </div>

@@ -2,13 +2,13 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { applyHostTheme, pane } from "./lib/pane";
-import "./styles/fonts.css";
 import "./styles/themes.css";
 import "./styles/base.css";
 import "./styles/shell.css";
 import "./styles/sidebar.css";
 import "./styles/components.css";
 import "./styles/pages.css";
+import "./styles/workbench.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

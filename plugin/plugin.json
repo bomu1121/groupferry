@@ -1,7 +1,7 @@
 {
   "id": "groupferry.pane",
   "name": "群渡 GroupFerry",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "apiVersion": 2,
   "minAppVersion": "0.1.0",
   "description": "把值得留下的内容编排成一次稳妥的微信群转发：素材、编排、目标群、批次记录与拾图都在宿主里完成，真实微信操作交给独立执行端。",
@@ -15,7 +15,8 @@
     "目标群：启停与真实群名校验",
     "批次记录：每个群的进度、失败原因与重试",
     "拾图：执行端巡群截图去重后转成草稿",
-    "执行端：回环 HTTP 领取任务，令牌由宿主保管"
+    "执行端：回环 HTTP 领取任务，令牌由宿主保管",
+    "远程登录：执行端截取微信二维码，经宿主面板扫码登录"
   ],
   "main": "main.js",
   "permissions": ["groupferry:read", "groupferry:write", "groupferry:runner", "storage:readwrite"],

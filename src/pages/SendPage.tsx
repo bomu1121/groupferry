@@ -4,11 +4,15 @@ import {
   ArrowRight,
   ArrowUp,
   Check,
+  CheckCircle2,
   Clipboard,
   GripVertical,
   ImagePlus,
+  ListChecks,
   MessageSquareText,
+  Radio,
   Send,
+  ShieldCheck,
   Trash2,
   Type,
   UploadCloud
@@ -1010,11 +1014,10 @@ export function SendPage({
               void addFiles(Array.from(event.dataTransfer.files));
             }}
           >
-            <div className="view-scroll">
-          <header className="view-head">
+            <header className="view-head send-head">
             <div>
-              <h1>这一趟</h1>
-              <p>拖入或按 Ctrl+V；默认合成一条，悬停某一条可以单独发。</p>
+              <h1>转发</h1>
+              <p>先收内容，再核对目标与发送方式。默认合成一条，也可以逐条单发。</p>
             </div>
             <div className="view-actions">
               <div className="send-mode-switch" role="group" aria-label="发送方式">
@@ -1061,7 +1064,9 @@ export function SendPage({
             </div>
           </header>
 
-          <div className="view-body send-body">
+          <div className="send-workspace">
+            <div className="view-scroll send-scroll">
+              <div className="view-body send-body">
             {runBatch && (
               <RunCard
                 batch={runBatch}
@@ -1105,26 +1110,60 @@ export function SendPage({
               }}
             >
               {!items.length ? (
-                <div
-                  className="drop-zone"
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => fileRef.current?.click()}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") fileRef.current?.click();
-                  }}
-                >
-                  <div className="drop-icon"><Clipboard size={22} /></div>
-                  <strong>Ctrl+V 收下 QQ 里复制的内容</strong>
-                  <span>图片、聊天记录截图和文字都可以，也可以直接拖进来。</span>
-                  <div className="drop-actions">
-                    <button type="button" onClick={(event) => { event.stopPropagation(); fileRef.current?.click(); }}>
-                      <UploadCloud size={15} /> 选图片
-                    </button>
-                    <button type="button" onClick={(event) => { event.stopPropagation(); setTextOpen(true); }}>
-                      <Type size={15} /> 写文字
-                    </button>
+                <div className="composer-start">
+                  <div
+                    className="composer-drop"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => fileRef.current?.click()}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") fileRef.current?.click();
+                    }}
+                  >
+                    <div className="composer-drop-icon"><Clipboard size={20} /></div>
+                    <div className="composer-drop-copy">
+                      <span className="composer-kicker">新的这一趟</span>
+                      <strong>先把内容放进来</strong>
+                      <p>直接粘贴 QQ / 微信里的图文，或把图片拖到这个区域。</p>
+                    </div>
+                    <div className="composer-drop-actions">
+                      <button
+                        type="button"
+                        className="is-primary"
+                        onClick={(event) => { event.stopPropagation(); fileRef.current?.click(); }}
+                      >
+                        <UploadCloud size={15} /> 选图片
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(event) => { event.stopPropagation(); setTextOpen(true); }}
+                      >
+                        <Type size={15} /> 写文字
+                      </button>
+                      <kbd>Ctrl V</kbd>
+                    </div>
                   </div>
+
+                  <aside className="composer-guide" aria-label="发送流程">
+                    <div className="composer-guide-head">
+                      <ListChecks size={15} />
+                      <strong>这一趟怎么走</strong>
+                    </div>
+                    <ol>
+                      <li>
+                        <span>01</span>
+                        <div><strong>收集</strong><p>图片、截图和文字先放进素材篮，不急着发。</p></div>
+                      </li>
+                      <li>
+                        <span>02</span>
+                        <div><strong>编排</strong><p>拖动排序，决定合并成一条还是逐条单发。</p></div>
+                      </li>
+                      <li>
+                        <span>03</span>
+                        <div><strong>核对</strong><p>确认目标群、演练 / 真实和执行端状态后再送出。</p></div>
+                      </li>
+                    </ol>
+                  </aside>
                 </div>
               ) : (
                 <>
@@ -1241,11 +1280,83 @@ export function SendPage({
                   </div>
                 </>
               )}
+              </div>
             </div>
+            </div>
+
+            <aside className="send-inspector" aria-label="发送检查">
+              <div className="inspector-head">
+                <div>
+                  <span>发送检查</span>
+                  <strong>{items.length ? "这一趟已成形" : "等待内容"}</strong>
+                </div>
+                <em className={cn("inspector-mode", executionMode === "live" ? "is-live" : "is-sim")}>
+                  {executionMode === "live" ? "真实" : "演练"}
+                </em>
+              </div>
+
+              <section className="inspector-section">
+                <h3>这一趟</h3>
+                <dl className="inspector-facts">
+                  <div><dt>内容</dt><dd>{items.length ? itemSummary(items) : "—"}</dd></div>
+                  <div><dt>方式</dt><dd>{items.length ? planSummary(items) : "—"}</dd></div>
+                  <div><dt>目标</dt><dd>{selectedGroupList.length ? `${selectedGroupList.length} 个群` : "未选群"}</dd></div>
+                </dl>
+              </section>
+
+              <section className="inspector-section">
+                <h3>目标群</h3>
+                {selectedGroupList.length ? (
+                  <div className="inspector-chips">
+                    {selectedGroupList.map((group) => <span key={group.id}>{group.name}</span>)}
+                  </div>
+                ) : (
+                  <p className="inspector-empty">在左侧勾选要发的群。</p>
+                )}
+              </section>
+
+              <section className="inspector-section">
+                <h3>发送前</h3>
+                <ul className="inspector-checks">
+                  <li className={cn(items.length > 0 && "is-ok")}>
+                    <CheckCircle2 size={13} />
+                    <span>内容已就位</span>
+                    <em>{items.length} 项</em>
+                  </li>
+                  <li className={cn(selectedGroupList.length > 0 && "is-ok")}>
+                    <CheckCircle2 size={13} />
+                    <span>目标已选</span>
+                    <em>{selectedGroupList.length} 群</em>
+                  </li>
+                  <li className={cn(executionMode === "simulated" || allowLive ? "is-ok" : "is-warn")}>
+                    <ShieldCheck size={13} />
+                    <span>{executionMode === "simulated" ? "演练模式" : "真实发送"}</span>
+                    <em>{executionMode === "simulated" ? "不操作微信" : allowLive ? "已开启" : "未开启"}</em>
+                  </li>
+                  <li className={cn(liveAgents > 0 ? "is-ok" : "is-warn")}>
+                    <Radio size={13} />
+                    <span>执行端</span>
+                    <em>{liveAgents > 0 ? `${liveAgents} 在线` : "离线会排队"}</em>
+                  </li>
+                </ul>
+              </section>
+
+              <div className="inspector-foot">
+                <Button
+                  variant="primary"
+                  className="wide-button"
+                  disabled={!canSend}
+                  onClick={() => setConfirmOpen(true)}
+                >
+                  <Send size={14} />
+                  {buttonLabel}
+                </Button>
+                <p>发出前会再确认一次。真实发送必须同时满足面板总开关与执行端确认。</p>
+              </div>
+            </aside>
           </div>
         </div>
-          </div>
-        </div>
+      </div>
       </main>
 
       <Modal

@@ -2,19 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import {
   CheckCircle2,
-  ChevronRight,
   Clock3,
+  History,
+  Images,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
+  Send,
   UsersRound,
-  Waves,
   X,
   XCircle
 } from "lucide-react";
 import { api } from "./api";
-import { NavRail } from "./components/NavRail";
 import { pane } from "./lib/pane";
 import { cn } from "./utils";
 import type { Dashboard, ViewKey } from "./types";
@@ -31,18 +31,18 @@ interface Toast {
   kind: ToastKind;
 }
 
-const PAGE_LABEL: Record<ViewKey, string> = {
-  send: "转发",
-  harvest: "拾图",
-  records: "记录",
-  groups: "群"
-};
+const PAGE_TABS = [
+  { key: "send" as const, label: "转发", icon: Send, shortcut: "1" },
+  { key: "harvest" as const, label: "拾图", icon: Images, shortcut: "4" },
+  { key: "records" as const, label: "记录", icon: History, shortcut: "2" },
+  { key: "groups" as const, label: "群", icon: UsersRound, shortcut: "3" }
+];
 
 const SIDEBAR_KEY = "groupferry.shell.sidebar";
 const SIDEBAR_WIDTH_KEY = "groupferry.shell.sidebar.width";
-const SIDEBAR_MIN = 240;
-const SIDEBAR_MAX = 520;
-const SIDEBAR_DEFAULT = 274;
+const SIDEBAR_MIN = 220;
+const SIDEBAR_MAX = 380;
+const SIDEBAR_DEFAULT = 256;
 
 function initialView(): ViewKey {
   if (window.location.hash.includes("records")) return "records";
@@ -53,6 +53,7 @@ function initialView(): ViewKey {
 
 function readSidebar(): boolean {
   try {
+    if (window.innerWidth <= 820) return false;
     return window.localStorage.getItem(SIDEBAR_KEY) !== "collapsed";
   } catch {
     return true;
@@ -82,6 +83,7 @@ export default function App() {
   const [forwardDraftId, setForwardDraftId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const sidebarResize = useRef<{ startX: number; startWidth: number } | null>(null);
+  const narrowRef = useRef(window.innerWidth <= 820);
 
   const bodyStyle = {
     "--shell-sidebar-width": `${sidebarWidth}px`
@@ -157,6 +159,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const onResize = () => {
+      const narrow = window.innerWidth <= 820;
+      if (narrow && !narrowRef.current) setSidebarOpen(false);
+      narrowRef.current = narrow;
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
     if (!menuOpen) return;
     const close = (event: MouseEvent) => {
       if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
@@ -211,31 +223,43 @@ export default function App() {
   };
 
   return (
-    <div className={cn("shell-app", !sidebarOpen && "is-sidebar-collapsed")}>
+    <div
+      className={cn(
+        "shell-app gf-workbench",
+        `is-view-${view}`,
+        !sidebarOpen && "is-sidebar-collapsed"
+      )}
+      data-view={view}
+    >
       <header className="shell-titlebar">
-        <div className="shell-titlebar-left">
-          <button
-            type="button"
-            className="shell-icon-btn"
-            aria-label={sidebarOpen ? "收起侧栏" : "展开侧栏"}
-            title={sidebarOpen ? "收起侧栏 (Ctrl+B)" : "展开侧栏 (Ctrl+B)"}
-            onClick={() => setSidebarOpen((open) => !open)}
-          >
-            {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
-          </button>
-          <button type="button" className="shell-brand" onClick={() => navigate("send")} title="回到转发">
-            <Waves size={17} strokeWidth={1.9} />
-            <span>群渡</span>
-          </button>
-          <nav className="shell-crumbs" aria-label="当前位置">
-            <ChevronRight size={11} aria-hidden="true" />
-            <span className="shell-crumb-part">微信转发</span>
-            <ChevronRight size={11} aria-hidden="true" />
-            <span className="shell-crumb-part is-current">{PAGE_LABEL[view]}</span>
-          </nav>
-        </div>
+        <nav className="pane-tabs" aria-label="群渡页面">
+          {PAGE_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = view === tab.key;
+            const count =
+              tab.key === "records"
+                ? dashboard?.pending_batches ?? 0
+                : tab.key === "harvest"
+                  ? dashboard?.harvest_new ?? 0
+                  : 0;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                className={cn("pane-tab", active && "is-active")}
+                aria-current={active ? "page" : undefined}
+                title={`${tab.label} (Ctrl+${tab.shortcut})`}
+                onClick={() => navigate(tab.key)}
+              >
+                <Icon size={14} strokeWidth={1.8} />
+                <span>{tab.label}</span>
+                {count > 0 && <span className="pane-tab-count">{count > 99 ? "99+" : count}</span>}
+              </button>
+            );
+          })}
+        </nav>
 
-        <div className="shell-titlebar-right">
+        <div className="pane-toolbar-right">
           <button
             type="button"
             className={cn("shell-conn", connectionTone)}
@@ -244,6 +268,15 @@ export default function App() {
           >
             <span className="shell-conn-dot" />
             <span>{connectionLabel}</span>
+          </button>
+          <button
+            type="button"
+            className="shell-icon-btn"
+            aria-label={sidebarOpen ? "收起侧栏" : "展开侧栏"}
+            title={sidebarOpen ? "收起侧栏 (Ctrl+B)" : "展开侧栏 (Ctrl+B)"}
+            onClick={() => setSidebarOpen((open) => !open)}
+          >
+            {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
           </button>
           <div className="shell-menu-wrap" ref={menuRef}>
             <button
@@ -279,16 +312,6 @@ export default function App() {
       </header>
 
       <div className="shell-body" style={bodyStyle}>
-        <NavRail
-          view={view}
-          onNavigate={navigate}
-          pending={dashboard?.pending_batches ?? 0}
-          harvestNew={dashboard?.harvest_new ?? 0}
-          connectionTone={connectionTone}
-          connectionLabel={connectionLabel}
-          liveAgents={liveAgents}
-        />
-
         {view === "send" && (
           <SendPage
             dashboard={dashboard}
@@ -326,9 +349,18 @@ export default function App() {
         )}
 
         {sidebarOpen && (
+          <button
+            type="button"
+            className="gf-scrim"
+            aria-label="收起侧栏"
+            onClick={() => setSidebarOpen(false)}
+          />
+        )}
+
+        {sidebarOpen && (
           <div
             className="shell-sidebar-resizer"
-            style={{ left: "calc(var(--shell-rail) + var(--shell-sidebar-width))" }}
+            style={{ left: "var(--shell-sidebar-width)" }}
             role="separator"
             aria-orientation="vertical"
             aria-label="调整侧栏宽度"
