@@ -1064,6 +1064,16 @@ export function SendPage({
             </div>
           </header>
 
+          {dragActive && (
+            <div className="file-drop-overlay" aria-hidden="true">
+              <div className="file-drop-card">
+                <span className="file-drop-icon"><ImagePlus size={22} /></span>
+                <strong>松手，收进这一趟</strong>
+                <p>图片会按当前顺序加入素材篮，发送前仍可逐条调整。</p>
+              </div>
+            </div>
+          )}
+
           <div className="send-workspace">
             <div className="view-scroll send-scroll">
               <div className={cn("view-body send-body", !items.length && "is-empty")}>
