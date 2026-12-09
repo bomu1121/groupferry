@@ -1,0 +1,32 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run verify
+      - name: Package plugin
+        shell: pwsh
+        env:
+          REPOSITORY_URL: https://github.com/${{ github.repository }}
+        run: npm run package
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = Get-ChildItem dist -File | Where-Object { $_.Extension -in '.zip', '.sha256' -or $_.Name -eq 'registry.json' } | ForEach-Object { $_.FullName }
+          gh release create $env:GITHUB_REF_NAME @assets --title "GroupFerry $env:GITHUB_REF_NAME" --generate-notes
