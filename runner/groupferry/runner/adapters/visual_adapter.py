@@ -40,6 +40,30 @@ _GROUP_PREVIEW = re.compile(
 _MERGE_ACTION_WORDS = ("合并转发", "合并", "转发")
 _FORWARD_SEND_WORDS = ("发送", "确定", "完成")
 
+# WeChat can be covered by modal notices from another guard process (disk
+# full, forced re-login). They sit above the chat list and swallow every
+# synthetic click, so the runner clears them before scanning or sending.
+# Each rule lists the notice phrases, the only labels that may be clicked,
+# and whether the click starts a re-login flow.
+_POPUP_NOTICE_WORDS = (
+    "存储空间不足",
+    "磁盘空间不足",
+    "为了你的账号安全",
+    "请重新登录",
+)
+_POPUP_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...], str], ...] = (
+    (
+        ("存储空间不足", "磁盘空间不足"),
+        ("知道了", "我知道了", "确定", "好的", "关闭"),
+        "storage",
+    ),
+    (
+        ("为了你的账号安全", "请重新登录"),
+        ("进入微信", "重新登录"),
+        "relogin",
+    ),
+)
+
 
 def _pixels_differ(before, after, threshold: float = 1.5) -> bool:
     """True when two small grayscale crops differ enough to be a real change."""
@@ -690,6 +714,27 @@ class VisualAdapter:
                 items = self._ocr_items(image, origin=(box[0], box[1]))
                 text = _normalize(" ".join(str(item["text"]) for item in items))
                 image, qr_found = self._login_qr_crop(image)
+                if is_main and any(
+                    marker in text
+                    for marker in ("请重新登录", "为了你的账号安全")
+                ):
+                    notice = self.dismiss_blocking_popup(
+                        box, items, allow_escape=False
+                    )
+                    if notice is not None:
+                        self._record(
+                            "login.popup",
+                            hwnd=hwnd,
+                            kind=notice["kind"],
+                            via=notice["via"],
+                        )
+                        retry = True
+                        break
+                    self._record("login.popup_unhandled", hwnd=hwnd)
+                    return {
+                        "status": "failed",
+                        "message": "微信提示需要重新登录，但没识别到「进入微信」；请在远端手动点击后重试",
+                    }
                 if is_main and not qr_found:
                     self._record("login.logged_in", hwnd=hwnd)
                     return {"status": "logged_in", "message": "微信已登录，执行端可以继续领任务"}
@@ -1121,6 +1166,7 @@ class VisualAdapter:
         if not target:
             raise AdapterError("目标群名称为空")
         hwnd, rect = self._activate()
+        self._settle_blocking_popup(rect)
         self.group = target
         # Already inside it? Repeat harvests of the same group need no click.
         actual, score, level = self._header_match(rect, target)
@@ -1220,6 +1266,7 @@ class VisualAdapter:
 
     def prepare_chat(self) -> None:
         hwnd, rect = self._activate()
+        self._settle_blocking_popup(rect)
         self._scroll_to_bottom(rect)
         self._record("chat.bottom", group=self.group)
 
@@ -1316,6 +1363,7 @@ class VisualAdapter:
         if _normalize(text) == _normalize(self.group):
             raise SafetyError("拒绝把群名本身当成消息发送")
         hwnd, rect = self._activate()
+        self._settle_blocking_popup(rect)
         left, top, right, bottom = rect
         width, height = right - left, bottom - top
         self._assert_header(self.group)
@@ -1349,6 +1397,7 @@ class VisualAdapter:
         if not path.is_file():
             raise AdapterError(f"图片不存在：{path}")
         hwnd, rect = self._activate()
+        self._settle_blocking_popup(rect)
         left, top, right, bottom = rect
         width, height = right - left, bottom - top
         self._assert_header(self.group)
@@ -1777,6 +1826,7 @@ class VisualAdapter:
         box and clicks land outside WeChat.
         """
         hwnd, rect = self._activate()
+        self._settle_blocking_popup(rect)
         left, top, right, bottom = rect
         items = [
             item
@@ -1811,6 +1861,133 @@ class VisualAdapter:
                 return max(hits, key=lambda item: item["score"])
             time.sleep(0.4)
         raise SafetyError(f"界面上没有出现「{words[0]}」（识别到：{last or '空'}）")
+
+    def _popup_label(
+        self,
+        items: list[dict[str, Any]],
+        anchor: dict[str, Any],
+        labels: tuple[str, ...],
+    ) -> dict[str, Any] | None:
+        """Pick the closest allowed button belonging to one notice."""
+        anchor_x = (float(anchor["x1"]) + float(anchor["x2"])) / 2
+        anchor_y = (float(anchor["y1"]) + float(anchor["y2"])) / 2
+        anchor_text = _normalize(str(anchor["text"]))
+        hits: list[tuple[float, dict[str, Any]]] = []
+        for item in items:
+            text = _normalize(str(item["text"]))
+            if (
+                not text
+                or text == anchor_text
+                or float(item.get("score", 0)) < 0.45
+                # OCR can split one notice into two lines; the second line is
+                # still notice text, not a button.
+                or any(word in text for word in _POPUP_NOTICE_WORDS)
+            ):
+                continue
+            for label in labels:
+                if label in text and len(text) <= len(label) + 6:
+                    x = (float(item["x1"]) + float(item["x2"])) / 2
+                    y = (float(item["y1"]) + float(item["y2"])) / 2
+                    # Dialog buttons sit at or below the notice text. A chat
+                    # line above the notice must not supply the click target.
+                    if y < anchor_y - 20:
+                        break
+                    hits.append((abs(x - anchor_x) + abs(y - anchor_y), item))
+                    break
+        if not hits:
+            return None
+        distance, item = min(hits, key=lambda pair: pair[0])
+        # A same-named button on an unrelated card must not be clicked.
+        return item if distance <= 900 else None
+
+    @staticmethod
+    def _popup_centered(
+        item: dict[str, Any], rect: tuple[int, int, int, int]
+    ) -> bool:
+        left, top, right, bottom = rect
+        width = max(1, right - left)
+        height = max(1, bottom - top)
+        x = (float(item["x1"]) + float(item["x2"])) / 2
+        y = (float(item["y1"]) + float(item["y2"])) / 2
+        # A modal notice is centered. Chat rows also contain phrases like
+        # 存储空间不足, so only the middle band may use the Escape fallback.
+        return (
+            left + width * 0.28 <= x <= left + width * 0.72
+            and top + height * 0.28 <= y <= top + height * 0.72
+        )
+
+    def dismiss_blocking_popup(
+        self,
+        rect: tuple[int, int, int, int] | None = None,
+        items: list[dict[str, Any]] | None = None,
+        allow_escape: bool = True,
+    ) -> dict[str, Any] | None:
+        """Close a modal notice that would swallow clicks.
+
+        Returns a small record when a known notice was handled, or None when
+        the screen is clean. Only labels listed for that notice are clicked:
+        a re-login notice may click 进入微信, but destructive labels such as
+        退出登录 are never used. If no button can be found, a notice in the
+        central band is closed with Escape instead of a guessed point.
+        """
+        if items is None:
+            if rect is None:
+                _hwnd, rect = self._activate()
+            items = self._ocr_items(self._grab(rect), origin=(rect[0], rect[1]))
+        visible = [
+            item
+            for item in items
+            if float(item.get("score", 0)) >= 0.30
+            and str(item.get("text", "")).strip()
+        ]
+        for markers, labels, kind in _POPUP_RULES:
+            notice = next(
+                (
+                    item
+                    for item in visible
+                    if any(
+                        marker in _normalize(str(item["text"]))
+                        for marker in markers
+                    )
+                ),
+                None,
+            )
+            if notice is None:
+                continue
+            label = self._popup_label(visible, notice, labels)
+            action = "popup.relogin" if kind == "relogin" else "popup.dismissed"
+            notice_text = str(notice["text"]).strip()[:80]
+            if label is not None:
+                self._click_item(label, jitter=3)
+                time.sleep(0.8)
+                self._record(
+                    action,
+                    kind=kind,
+                    notice=notice_text,
+                    via=str(label["text"]).strip()[:40],
+                )
+                return {
+                    "kind": kind,
+                    "notice": notice_text,
+                    "via": str(label["text"]).strip()[:40],
+                }
+            if (
+                allow_escape
+                and rect is not None
+                and self._popup_centered(notice, rect)
+            ):
+                self._press(_VK_ESCAPE)
+                time.sleep(0.6)
+                self._record(action, kind=kind, notice=notice_text, via="escape")
+                return {"kind": kind, "notice": notice_text, "via": "escape"}
+        return None
+
+    def _settle_blocking_popup(
+        self, rect: tuple[int, int, int, int], attempts: int = 2
+    ) -> None:
+        for _ in range(attempts):
+            if self.dismiss_blocking_popup(rect) is None:
+                return
 
     def _scroll_to_bottom(self, rect: tuple[int, int, int, int]) -> None:
         left, top, right, bottom = rect
@@ -2099,6 +2276,7 @@ class VisualAdapter:
         candidate, and confirm the chat title ends in "(member count)".
         """
         hwnd, rect = self._activate()
+        self._settle_blocking_popup(rect)
         left, top, right, bottom = rect
         width, height = right - left, bottom - top
         scale = self._ui_scale()
