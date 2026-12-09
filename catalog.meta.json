@@ -1,0 +1,20 @@
+{
+  "name": "群渡 GroupFerry",
+  "summary": "把素材编排成一次稳妥的微信群转发，真实微信操作交给独立执行端。",
+  "description": "素材、编排、目标群、批次记录与拾图都在宿主完成；真实发送由独立执行端在微信窗口里完成，需要面板总开关和执行端 -ConfirmLive 双重确认。支持扫码登录、群列表同步、群头像与失败重试。",
+  "author": "yebian",
+  "license": "MIT",
+  "repository": "https://github.com/bomu1121/groupferry",
+  "categories": [
+    "自动化",
+    "效率"
+  ],
+  "keywords": [
+    "微信",
+    "群发",
+    "转发",
+    "自动发送",
+    "执行端"
+  ],
+  "screenshots": []
+}
