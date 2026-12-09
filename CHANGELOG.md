@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Capture group avatars during a live group scan: the runner crops the opened chat header, the host resolves the group name to its id and stores a 96×96 JPEG under `avatars/`, and the panel hydrates them in one batch with a version cache so the send and group lists show real avatars. Blank or tiny crops are skipped without failing the group sync.
+
+Verified: runner unittest 24/24 (6 new avatar cases); host `cargo check --lib --no-default-features` and `group_avatar_is_stored_and_served_by_id` pass; plugin `npm run verify` passes. Cropping was validated with synthetic images only; a real WeChat header still needs a desktop check.
+
 - Fix the 从微信同步 availability check: a live runner on the same machine now enables the button without a relay, and a remote relay agent running in simulated mode no longer enables it. The disabled hint now names the actual reason (start a live runner locally or configure a relay).
 - Add `npm run test:unit` for the sync-routing helper; `npm run verify` now runs it before the SDK and build gates.
 
