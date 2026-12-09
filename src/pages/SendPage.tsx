@@ -948,7 +948,7 @@ export function SendPage({
                   onClick={() => toggleGroup(group)}
                 >
                   <span className="pick-check">{active && <Check size={11} strokeWidth={3} />}</span>
-                  <GroupAvatar url={group.avatar_url} name={group.name} size={24} />
+                  <GroupAvatar url={group.avatar_url} name={group.name} size={26} />
                   <span className="pick-copy">
                     <strong>{group.name}</strong>
                     {group.note && group.note !== "从微信会话自动同步" && <small>{group.note}</small>}
@@ -1066,7 +1066,7 @@ export function SendPage({
 
           <div className="send-workspace">
             <div className="view-scroll send-scroll">
-              <div className="view-body send-body">
+              <div className={cn("view-body send-body", !items.length && "is-empty")}>
             {runBatch && (
               <RunCard
                 batch={runBatch}
@@ -1120,47 +1120,71 @@ export function SendPage({
                       if (event.key === "Enter" || event.key === " ") fileRef.current?.click();
                     }}
                   >
-                    <div className="composer-drop-icon"><Clipboard size={20} /></div>
-                    <div className="composer-drop-copy">
-                      <span className="composer-kicker">新的这一趟</span>
-                      <strong>先把内容放进来</strong>
-                      <p>直接粘贴 QQ / 微信里的图文，或把图片拖到这个区域。</p>
+                    <div className="composer-drop-main">
+                      <div className="composer-drop-lead">
+                        <div className="composer-drop-icon"><Clipboard size={22} /></div>
+                        <div className="composer-drop-copy">
+                          <span className="composer-kicker">新的一趟</span>
+                          <strong>把要转发的内容放进来</strong>
+                          <p>直接粘贴 QQ / 微信里的图文，或把图片拖到窗口任意位置。</p>
+                        </div>
+                      </div>
+                      <div className="composer-drop-actions">
+                        <button
+                          type="button"
+                          className="is-primary"
+                          onClick={(event) => { event.stopPropagation(); fileRef.current?.click(); }}
+                        >
+                          <UploadCloud size={15} /> 选图片
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(event) => { event.stopPropagation(); setTextOpen(true); }}
+                        >
+                          <Type size={15} /> 写文字
+                        </button>
+                        <kbd>Ctrl V</kbd>
+                      </div>
+                      <p className="composer-drop-note">图片和文字会按顺序排好，发送前仍可逐条调整。</p>
                     </div>
-                    <div className="composer-drop-actions">
-                      <button
-                        type="button"
-                        className="is-primary"
-                        onClick={(event) => { event.stopPropagation(); fileRef.current?.click(); }}
-                      >
-                        <UploadCloud size={15} /> 选图片
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(event) => { event.stopPropagation(); setTextOpen(true); }}
-                      >
-                        <Type size={15} /> 写文字
-                      </button>
-                      <kbd>Ctrl V</kbd>
+
+                    <div className="composer-preview" aria-hidden="true">
+                      <div className="composer-preview-head">
+                        <span>素材篮</span>
+                        <em>待编排</em>
+                      </div>
+                      <div className="composer-preview-row">
+                        <span className="composer-preview-icon"><ImagePlus size={15} /></span>
+                        <span><b>图片与截图</b><small>拖入 / 选择文件</small></span>
+                      </div>
+                      <div className="composer-preview-row">
+                        <span className="composer-preview-icon"><Type size={15} /></span>
+                        <span><b>文字片段</b><small>粘贴 / 手动输入</small></span>
+                      </div>
+                      <div className="composer-preview-foot">
+                        <span className="composer-preview-dot" />
+                        <span>默认合并成一条</span>
+                      </div>
                     </div>
                   </div>
 
                   <aside className="composer-guide" aria-label="发送流程">
                     <div className="composer-guide-head">
                       <ListChecks size={15} />
-                      <strong>这一趟怎么走</strong>
+                      <strong>发送流程</strong>
                     </div>
                     <ol>
                       <li>
                         <span>01</span>
-                        <div><strong>收集</strong><p>图片、截图和文字先放进素材篮，不急着发。</p></div>
+                        <div><strong>收集</strong><p>图片、截图和文字先放进素材篮。</p></div>
                       </li>
                       <li>
                         <span>02</span>
-                        <div><strong>编排</strong><p>拖动排序，决定合并成一条还是逐条单发。</p></div>
+                        <div><strong>编排</strong><p>拖动排序，决定合并还是逐条单发。</p></div>
                       </li>
                       <li>
                         <span>03</span>
-                        <div><strong>核对</strong><p>确认目标群、演练 / 真实和执行端状态后再送出。</p></div>
+                        <div><strong>核对</strong><p>选好群和执行方式，发出前再确认。</p></div>
                       </li>
                     </ol>
                   </aside>
@@ -1295,14 +1319,22 @@ export function SendPage({
                 </em>
               </div>
 
-              <section className="inspector-section">
-                <h3>这一趟</h3>
-                <dl className="inspector-facts">
-                  <div><dt>内容</dt><dd>{items.length ? itemSummary(items) : "—"}</dd></div>
-                  <div><dt>方式</dt><dd>{items.length ? planSummary(items) : "—"}</dd></div>
-                  <div><dt>目标</dt><dd>{selectedGroupList.length ? `${selectedGroupList.length} 个群` : "未选群"}</dd></div>
-                </dl>
-              </section>
+              {items.length ? (
+                <section className="inspector-section">
+                  <h3>这一趟</h3>
+                  <dl className="inspector-facts">
+                    <div><dt>内容</dt><dd>{itemSummary(items)}</dd></div>
+                    <div><dt>方式</dt><dd>{planSummary(items)}</dd></div>
+                    <div><dt>目标</dt><dd>{selectedGroupList.length ? `${selectedGroupList.length} 个群` : "未选群"}</dd></div>
+                  </dl>
+                </section>
+              ) : (
+                <section className="inspector-empty-block">
+                  <span>这一趟</span>
+                  <strong>还没有素材</strong>
+                  <p>放入内容后，这里会显示条数、发送方式和已选目标。</p>
+                </section>
+              )}
 
               <section className="inspector-section">
                 <h3>目标群</h3>
@@ -1342,16 +1374,7 @@ export function SendPage({
               </section>
 
               <div className="inspector-foot">
-                <Button
-                  variant="primary"
-                  className="wide-button"
-                  disabled={!canSend}
-                  onClick={() => setConfirmOpen(true)}
-                >
-                  <Send size={14} />
-                  {buttonLabel}
-                </Button>
-                <p>发出前会再确认一次。真实发送必须同时满足面板总开关与执行端确认。</p>
+                <p>内容和目标准备好后，从左侧按钮送出。发出前还会再确认一次。</p>
               </div>
             </aside>
           </div>
