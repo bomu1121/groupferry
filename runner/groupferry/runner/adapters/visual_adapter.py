@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import ctypes
 import difflib
+import base64
 import hashlib
 import io
 import json
+import os
 import random
 import re
 import shutil
 import struct
+import subprocess
 import tempfile
 import time
 import unicodedata
@@ -63,6 +66,37 @@ def _normalize(value: str) -> str:
     return text
 
 
+def _enable_dpi_awareness() -> None:
+    """Make window rectangles and screen grabs use physical pixels.
+
+    Python starts DPI-unaware by default. On a scaled Windows desktop,
+    GetWindowRect then reports logical coordinates while ImageGrab uses the
+    physical framebuffer, so the login card can be cropped or focused at the
+    wrong place. This must run before any window lookup.
+    """
+    if not hasattr(ctypes, "windll"):
+        return
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        set_context = getattr(user32, "SetProcessDpiAwarenessContext", None)
+        if set_context is not None:
+            set_context.argtypes = [ctypes.c_void_p]
+            set_context.restype = ctypes.c_bool
+            if set_context(ctypes.c_void_p(-4)):  # PER_MONITOR_AWARE_V2
+                return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
 def _matches(actual: str, target: str) -> bool:
     left, right = _normalize(actual), _normalize(target)
     if not left or not right:
@@ -100,6 +134,7 @@ class VisualAdapter:
     def __init__(self, typing: bool = True, debug: bool = False) -> None:
         if not hasattr(ctypes, "windll"):
             raise AdapterError("视觉适配器只能在 Windows 会话中运行")
+        _enable_dpi_awareness()
         import win32con  # noqa: F401
         import win32clipboard  # noqa: F401
         import win32gui  # noqa: F401
@@ -121,6 +156,12 @@ class VisualAdapter:
         self._last_text = ""
         self._before_send = None
         self._hwnd = 0
+        self._login_launch_at = 0.0
+        self._login_launch_until = 0.0
+        self._login_refresh_at = 0.0
+        self._login_restore_at = 0.0
+        self._login_process_checked_at = 0.0
+        self._login_process_running = False
 
     # ---------- low level ----------
 
@@ -151,12 +192,13 @@ class VisualAdapter:
         found: list[tuple[int, tuple[int, int, int, int]]] = []
 
         def visit(hwnd: int, _extra: Any) -> bool:
-            if win32gui.GetClassName(hwnd) != "Qt51514QWindowIcon":
+            class_name = win32gui.GetClassName(hwnd) or ""
+            if class_name != "WeChatMainWndForPC" and not class_name.startswith("Qt"):
                 return True
             title = win32gui.GetWindowText(hwnd) or ""
-            if "微信" not in title:
+            if "微信" not in title and "WeChat" not in title:
                 return True
-            rect = win32gui.GetWindowRect(hwnd)
+            rect = self._normal_window_rect(hwnd, win32gui.GetWindowRect(hwnd))
             width, height = rect[2] - rect[0], rect[3] - rect[1]
             if width >= 500 and height >= 400:
                 found.append((hwnd, rect))
@@ -182,7 +224,7 @@ class VisualAdapter:
                 return True
             rect = win32gui.GetWindowRect(hwnd)
             width, height = rect[2] - rect[0], rect[3] - rect[1]
-            if 240 <= width < 700 and 280 <= height < 700:
+            if 240 <= width <= 620 and 280 <= height <= 900 and height >= width:
                 candidates.append((hwnd, rect))
             return True
 
@@ -196,7 +238,12 @@ class VisualAdapter:
         except Exception:
             pass
         time.sleep(0.5)
-        items = self._ocr_items(self._grab(rect), origin=(rect[0], rect[1]))
+        left, top, right, bottom = rect
+        image = self._grab((left, top + int((bottom - top) * 0.42), right, bottom))
+        items = self._ocr_items(
+            image,
+            origin=(left, top + int((bottom - top) * 0.42)),
+        )
         hits = [item for item in items if "进入微信" in _normalize(item["text"])]
         if not hits:
             return False
@@ -250,7 +297,22 @@ class VisualAdapter:
                 time.sleep(0.3)
         if user32.GetForegroundWindow() != hwnd:
             raise AdapterError("无法激活微信窗口，拒绝在没有焦点时发送")
+        if self._win32gui.IsIconic(hwnd):
+            time.sleep(0.35)
+        rect = self._win32gui.GetWindowRect(hwnd)
         return hwnd, rect
+
+    def _ui_scale(self) -> float:
+        try:
+            dpi = ctypes.windll.user32.GetDpiForWindow(self._hwnd)
+            return max(1.0, float(dpi or 96) / 96.0)
+        except Exception:
+            return 1.0
+
+    def _list_metrics(self, rect: tuple[int, int, int, int]) -> tuple[int, int, float]:
+        left, _top, right, _bottom = rect
+        scale = self._ui_scale()
+        return left + int(90 * scale), min(right, left + int(370 * scale)), scale
 
     @staticmethod
     def _key(vk: int, up: bool = False) -> None:
@@ -357,6 +419,388 @@ class VisualAdapter:
 
         return ImageGrab.grab(bbox=box)
 
+    # ---------- login ----------
+
+    def _normal_window_rect(
+        self, hwnd: int, rect: tuple[int, int, int, int]
+    ) -> tuple[int, int, int, int]:
+        """Return the restore rectangle for a minimized/hidden window."""
+        win32gui = self._win32gui
+        try:
+            if win32gui.IsIconic(hwnd):
+                placement = win32gui.GetWindowPlacement(hwnd)
+                normal = placement[4]
+                left, top, right, bottom = normal
+                if right - left > 0 and bottom - top > 0:
+                    return (left, top, right, bottom)
+        except Exception:
+            pass
+        return rect
+
+    def _window_state(self, hwnd: int) -> tuple[bool, bool]:
+        """Return (iconic, visible); tests may run without win32gui."""
+        try:
+            win32gui = self._win32gui
+            return bool(win32gui.IsIconic(hwnd)), bool(win32gui.IsWindowVisible(hwnd))
+        except Exception:
+            return False, True
+
+    def _login_windows(self) -> tuple[list[tuple[int, tuple[int, int, int, int]]], list[tuple[int, tuple[int, int, int, int]]]]:
+        win32gui = self._win32gui
+        mains: list[tuple[int, tuple[int, int, int, int]]] = []
+        cards: list[tuple[int, tuple[int, int, int, int]]] = []
+
+        def visit(hwnd: int, _extra: Any) -> bool:
+            title = win32gui.GetWindowText(hwnd) or ""
+            if "微信" not in title and "WeChat" not in title:
+                return True
+            class_name = win32gui.GetClassName(hwnd) or ""
+            # WeChat 4.x uses Qt windows, but the class name is not a stable
+            # contract across versions. Title + size + QR evidence is the real
+            # gate; only exclude embedded browser shells we know are not the
+            # WeChat desktop window.
+            if class_name.startswith("Chrome_WidgetWin"):
+                return True
+            rect = self._normal_window_rect(hwnd, win32gui.GetWindowRect(hwnd))
+            width, height = rect[2] - rect[0], rect[3] - rect[1]
+            if width <= 0 or height <= 0:
+                return True
+            # The logged-in chat window is landscape; the QR login card is
+            # portrait. Size alone would confuse a scaled login window with a
+            # main window, so keep the aspect ratio in the decision.
+            if width >= 480 and height >= 360 and width >= height * 1.15:
+                mains.append((hwnd, rect))
+            elif 220 <= width <= 1100 and 260 <= height <= 1400:
+                cards.append((hwnd, rect))
+            return True
+
+        win32gui.EnumWindows(visit, None)
+        return mains, cards
+
+    def _restore_wechat_windows(self) -> bool:
+        """Bring an existing hidden/minimized WeChat window back to the desktop.
+
+        WeChat often keeps the login card minimized or hidden after a logout.
+        EnumWindows still sees it, but its live rect is the 160px title bar, so
+        size-based classification misses the card. Restore once, then let the
+        normal probe re-enumerate at full size.
+        """
+        now = time.monotonic()
+        if now - self._login_restore_at < 5:
+            return False
+        self._login_restore_at = now
+        win32gui = self._win32gui
+        restored = 0
+
+        def visit(hwnd: int, _extra: Any) -> bool:
+            nonlocal restored
+            title = win32gui.GetWindowText(hwnd) or ""
+            if "微信" not in title and "WeChat" not in title:
+                return True
+            class_name = win32gui.GetClassName(hwnd) or ""
+            if class_name not in {"Qt51514QWindowIcon", "WeChatMainWndForPC"} and not class_name.startswith("Qt"):
+                return True
+            try:
+                if win32gui.IsIconic(hwnd) or not win32gui.IsWindowVisible(hwnd):
+                    win32gui.ShowWindow(hwnd, 9)  # SW_RESTORE
+                    restored += 1
+            except Exception:
+                pass
+            return True
+
+        win32gui.EnumWindows(visit, None)
+        if restored:
+            self._record("login.restored", windows=restored)
+            time.sleep(0.35)
+        return restored > 0
+
+    def _client_box(self, hwnd: int) -> tuple[int, int, int, int]:
+        win32gui = self._win32gui
+        try:
+            left, top, right, bottom = win32gui.GetClientRect(hwnd)
+            origin = win32gui.ClientToScreen(hwnd, (left, top))
+            end = win32gui.ClientToScreen(hwnd, (right, bottom))
+            if end[0] > origin[0] and end[1] > origin[1]:
+                return (origin[0], origin[1], end[0], end[1])
+        except Exception:
+            pass
+        return win32gui.GetWindowRect(hwnd)
+
+    def _focus_login_window(self, hwnd: int) -> None:
+        win32gui = self._win32gui
+        try:
+            if win32gui.IsIconic(hwnd):
+                win32gui.ShowWindow(hwnd, 9)
+            win32gui.ShowWindow(hwnd, 9)
+            win32gui.BringWindowToTop(hwnd)
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+        time.sleep(0.35)
+
+    def _launch_wechat(self) -> bool:
+        now = time.monotonic()
+        if now - self._login_launch_at < 30:
+            return False
+        self._login_launch_at = now
+        if self._wechat_process_state():
+            return False
+        candidates = [
+            os.getenv("GROUPFERRY_WECHAT_EXE", ""),
+            r"D:\Program Files (x86)\Weixin\Weixin.exe",
+            r"C:\Program Files (x86)\Tencent\WeChat\WeChat.exe",
+            r"C:\Program Files\Tencent\WeChat\WeChat.exe",
+            shutil.which("Weixin.exe") or "",
+            shutil.which("WeChat.exe") or "",
+        ]
+        for candidate in candidates:
+            if candidate and Path(candidate).is_file():
+                try:
+                    subprocess.Popen([candidate], close_fds=True)
+                    self._record("login.wechat_launch", path=candidate)
+                    self._login_launch_until = now + 25
+                    self._login_process_running = True
+                    self._login_process_checked_at = now
+                    return True
+                except OSError:
+                    continue
+        return False
+
+    def _wechat_process_state(self) -> bool:
+        now = time.monotonic()
+        if now - self._login_process_checked_at < 10:
+            return self._login_process_running
+        self._login_process_running = self._wechat_process_running()
+        self._login_process_checked_at = now
+        return self._login_process_running
+
+    @staticmethod
+    def _wechat_process_running() -> bool:
+        try:
+            output = subprocess.check_output(
+                ["tasklist", "/FO", "CSV", "/NH"],
+                text=True,
+                encoding="mbcs",
+                errors="ignore",
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        lowered = output.lower()
+        return "weixin.exe" in lowered or "wechat.exe" in lowered
+
+    @staticmethod
+    def _login_qr_crop(image):
+        """Return (image, found). OpenCV is the OCR-independent fallback."""
+        try:
+            import cv2
+            import numpy as np
+
+            gray = cv2.cvtColor(np.array(image.convert("RGB")), cv2.COLOR_RGB2GRAY)
+            points = cv2.QRCodeDetector().detect(gray)[1]
+            if points is None:
+                return image, False
+            xs = points[0][:, 0]
+            ys = points[0][:, 1]
+            margin = 26
+            box = (
+                max(0, int(xs.min()) - margin),
+                max(0, int(ys.min()) - margin),
+                min(image.width, int(xs.max()) + margin),
+                min(image.height, int(ys.max()) + margin),
+            )
+            if box[2] - box[0] < 120 or box[3] - box[1] < 120:
+                return image, True
+            return image.crop(box), True
+        except Exception:
+            return image, False
+
+    def login_probe(self) -> dict[str, Any]:
+        """Return a login snapshot without writing the QR to disk.
+
+        The panel displays the login card at native size; no QR decoder is
+        required on the host, which also avoids depending on OpenCV there.
+        """
+        for attempt in range(3):
+            mains, cards = self._login_windows()
+
+            # A logged-in WeChat normally hides or minimizes its chat window.
+            # Do not restore/focus it just to prove it is logged in.
+            visible_main = False
+            for hwnd, _rect in mains:
+                iconic, visible = self._window_state(hwnd)
+                if visible and not iconic:
+                    visible_main = True
+                    break
+            if mains and not cards and not visible_main:
+                self._hwnd = max(
+                    mains,
+                    key=lambda item: (item[1][2] - item[1][0]) * (item[1][3] - item[1][1]),
+                )[0]
+                self._record("login.logged_in", hwnd=self._hwnd)
+                return {"status": "logged_in", "message": "微信已登录，执行端可以继续领任务"}
+            if not mains and not cards:
+                if attempt == 0 and self._restore_wechat_windows():
+                    continue
+                if attempt == 0 and time.monotonic() < self._login_launch_until:
+                    return {"status": "starting_wechat", "message": "正在启动微信登录窗口"}
+                if attempt <= 1 and self._launch_wechat():
+                    return {"status": "starting_wechat", "message": "正在启动微信登录窗口"}
+                if self._wechat_process_state():
+                    return {
+                        "status": "starting_wechat",
+                        "message": "微信进程在运行，但没找到可截图的登录窗口；请确认远端桌面已解锁，并把微信窗口留在桌面上",
+                    }
+                return {
+                    "status": "waiting_agent",
+                    "message": "没有找到微信登录窗口；请确认微信已安装或手动打开",
+                }
+
+            # A login card can be portrait (usual) or inherit the old
+            # landscape window size after a logout. Try cards first, then
+            # visible mains. On a main window only a real QR makes us treat it
+            # as a login card; OCR text on a chat window is not trustworthy
+            # enough to click anything.
+            candidates = [(hwnd, rect, False) for hwnd, rect in cards]
+            candidates += [(hwnd, rect, True) for hwnd, rect in mains]
+            candidates.sort(
+                key=lambda item: (
+                    item[2],
+                    -((item[1][2] - item[1][0]) * (item[1][3] - item[1][1])),
+                )
+            )
+            saw_card = False
+            blank_card = False
+            retry = False
+            for hwnd, _rect, is_main in candidates[:2]:
+                iconic, visible = self._window_state(hwnd)
+                if iconic or not visible:
+                    self._focus_login_window(hwnd)
+                box = self._client_box(hwnd)
+                image = self._grab(box)
+                if self._login_image_blank(image):
+                    self._record("login.blank", hwnd=hwnd)
+                    if is_main:
+                        self._hwnd = hwnd
+                        self._record("login.logged_in", hwnd=hwnd)
+                        return {"status": "logged_in", "message": "微信已登录，执行端可以继续领任务"}
+                    blank_card = True
+                    continue
+                self._hwnd = hwnd
+                items = self._ocr_items(image, origin=(box[0], box[1]))
+                text = _normalize(" ".join(str(item["text"]) for item in items))
+                image, qr_found = self._login_qr_crop(image)
+                if is_main and not qr_found:
+                    self._record("login.logged_in", hwnd=hwnd)
+                    return {"status": "logged_in", "message": "微信已登录，执行端可以继续领任务"}
+                card_like = self._login_card_like(text)
+                if not qr_found and not card_like:
+                    self._record("login.not_card", hwnd=hwnd)
+                    continue
+                saw_card = True
+                expired = any(
+                    word in text for word in ("已过期", "二维码已失效", "网络错误")
+                ) or ("二维码" in text and "刷新" in text)
+                if expired and attempt == 0 and self._refresh_login_card(items):
+                    self._record("login.refresh_clicked", hwnd=hwnd)
+                    time.sleep(1.2)
+                    retry = True
+                    break
+                if not is_main and "进入微信" in text and not qr_found:
+                    self._enter_if_needed()
+                    self._record("login.enter", hwnd=hwnd)
+                    return {"status": "logged_in", "message": "微信已登录，执行端可以继续领任务"}
+                buffer = io.BytesIO()
+                image.save(buffer, format="PNG", optimize=True)
+                raw = buffer.getvalue()
+                digest = hashlib.sha256(raw).hexdigest()
+                status = "qr_ready"
+                message = (
+                    "已找到二维码，请用手机微信扫描"
+                    if qr_found
+                    else "请用手机微信扫描登录卡上的二维码"
+                )
+                if expired:
+                    status = "expired"
+                    message = "二维码已失效，请重新获取"
+                elif any(
+                    word in text
+                    for word in ("已扫码", "扫描成功", "请在手机", "确认登录", "手机上确认")
+                ):
+                    status = "scanned"
+                    message = "已扫码，请在手机上确认登录"
+                self._record(
+                    "login.qr",
+                    hwnd=hwnd,
+                    status=status,
+                    width=image.width,
+                    height=image.height,
+                )
+                return {
+                    "status": status,
+                    "message": message,
+                    "image_base64": base64.b64encode(raw).decode("ascii"),
+                    "image_hash": digest,
+                    "width": image.width,
+                    "height": image.height,
+                }
+            if retry:
+                continue
+            if blank_card and not mains:
+                return {
+                    "status": "failed",
+                    "message": "登录窗截图是黑屏；远端桌面可能已锁屏，请解锁后重试",
+                }
+            if mains:
+                self._hwnd = max(
+                    mains,
+                    key=lambda item: (item[1][2] - item[1][0]) * (item[1][3] - item[1][1]),
+                )[0]
+                self._record("login.logged_in", hwnd=self._hwnd)
+                return {"status": "logged_in", "message": "微信已登录，执行端可以继续领任务"}
+            if saw_card:
+                return {"status": "waiting_agent", "message": "登录卡暂时无法截图，请稍后重试"}
+            return {
+                "status": "waiting_agent",
+                "message": "找到微信窗口，但不像扫码登录卡；请手动打开微信登录页",
+            }
+        return {"status": "failed", "message": "登录二维码刷新失败，请重试或手动打开微信"}
+
+    @staticmethod
+    def _login_image_blank(image) -> bool:
+        try:
+            from PIL import ImageStat
+
+            stats = ImageStat.Stat(image.convert("L"))
+            mean = stats.mean[0]
+            deviation = stats.stddev[0]
+            return deviation < 3 and (mean < 8 or mean > 247)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _login_card_like(text: str) -> bool:
+        return any(
+            word in text
+            for word in ("扫码登录", "扫码", "微信登录", "二维码", "手机微信", "进入微信")
+        )
+
+    def _refresh_login_card(self, items: list[dict[str, Any]]) -> bool:
+        now = time.monotonic()
+        if now - self._login_refresh_at < 4:
+            return False
+        words = ("刷新", "重新获取", "重新加载")
+        hits = [
+            item
+            for item in items
+            if any(word in _normalize(str(item.get("text") or "")) for word in words)
+        ]
+        if not hits:
+            return False
+        self._login_refresh_at = now
+        self._click_item(max(hits, key=lambda item: item["y2"]))
+        return True
+
     def _ocr_lines(self, image) -> list[tuple[str, float]]:
         return [(item["text"], item["score"]) for item in self._ocr_items(image)]
 
@@ -457,9 +901,12 @@ class VisualAdapter:
         """Find the chat title that matches ``target`` in the header row(s)."""
         left, top, right, bottom = rect
         width = right - left
+        scale = self._ui_scale()
+        header_left = left + int(380 * scale)
+        header_right = max(header_left + 80, right - int(300 * scale))
         fallback = ("", 0.0, "")
         for y1, y2 in self._header_bands(rect):
-            image = self._grab((left + int(width * 0.345), top + y1, right - 10, top + y2))
+            image = self._grab((header_left, top + y1, header_right, top + y2))
             lines = [
                 item
                 for item in self._ocr_lines(image)
@@ -507,9 +954,11 @@ class VisualAdapter:
     def _chat_header_text(self, rect: tuple[int, int, int, int]) -> str:
         """Return the raw chat title, including a group's member count."""
         left, top, right, _bottom = rect
-        width = right - left
+        scale = self._ui_scale()
+        header_left = left + int(380 * scale)
+        header_right = max(header_left + 80, right - int(300 * scale))
         y1, y2 = self._header_bands(rect)[0]
-        box = (left + int(width * 0.345), top + y1, right - 10, top + y2)
+        box = (header_left, top + y1, header_right, top + y2)
         items = self._ocr_items(self._grab(box), origin=(box[0], box[1]))
         items = [item for item in items if item["score"] >= 0.30]
         items.sort(key=lambda item: (item["y1"], item["x1"]))
@@ -1616,9 +2065,8 @@ class VisualAdapter:
     ) -> list[dict[str, Any]]:
         """Rows whose preview looks like a group message (sender: text)."""
         left, top, right, bottom = rect
-        width, height = right - left, bottom - top
-        list_left = left + int(width * 0.13)
-        list_right = left + int(width * 0.36)
+        height = bottom - top
+        list_left, list_right, _scale = self._list_metrics(rect)
         min_y = top + int(height * 0.11)
         max_y = bottom - 12
         candidates: list[dict[str, Any]] = []
@@ -1653,11 +2101,13 @@ class VisualAdapter:
         hwnd, rect = self._activate()
         left, top, right, bottom = rect
         width, height = right - left, bottom - top
+        scale = self._ui_scale()
+        list_x = left + int(200 * scale)
 
         # Switch to the chat page and remember where the person left off.
-        self._click(left + int(width * 0.043), top + int(height * 0.177))
+        self._click(left + int(62 * scale), top + int(height * 0.177))
         time.sleep(0.8)
-        self._wheel(left + int(width * 0.20), top + int(height * 0.45), -20)
+        self._wheel(list_x, top + int(height * 0.45), -20)
         time.sleep(0.8)
 
         groups: list[str] = []
@@ -1694,10 +2144,10 @@ class VisualAdapter:
             empty_pages = 0 if new_candidates else empty_pages + 1
             if empty_pages >= 1:
                 break
-            self._wheel(left + int(width * 0.20), top + int(height * 0.45), 3)
+            self._wheel(list_x, top + int(height * 0.45), 3)
             time.sleep(0.75)
 
-        self._wheel(left + int(width * 0.20), top + int(height * 0.45), -20)
+        self._wheel(list_x, top + int(height * 0.45), -20)
         self._record(
             "groups.synced",
             count=len(groups),
@@ -1718,6 +2168,7 @@ class VisualAdapter:
             "delivery_check": True,
             "engine": "visual-uia-free",
             "wechat": "4.2.x",
+            "login": True,
         }
 
     def actions(self) -> list[dict[str, Any]]:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "groupferry-runner"
-version = "0.1.0"
+version = "0.3.0"
 description = "群渡 Windows 微信执行端：通过回环 HTTP 从文溯宿主领取任务。"
 readme = "README.md"
 requires-python = ">=3.11"

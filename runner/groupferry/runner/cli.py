@@ -87,6 +87,7 @@ class Runner:
         mode: str,
         name: str,
         *,
+        relay: dict[str, str] | None = None,
         typing: bool = True,
         once: bool = False,
         verbose: bool = False,
@@ -99,7 +100,7 @@ class Runner:
         self.verbose = verbose
         self.agent_id = load_agent_id()
         self.token = token
-        self.client = RunnerClient(server, token)
+        self.client = RunnerClient(server, token, relay=relay)
         self.adapter: SendAdapter = self._build_adapter(typing)
         self.pacer = pacer or HumanPacer(live=(mode == "live"))
         self.last_heartbeat = 0.0
@@ -107,9 +108,16 @@ class Runner:
         self._heartbeat_stop = threading.Event()
         self._heartbeat_thread: threading.Thread | None = None
         self._heartbeat_client: RunnerClient | None = None
-        # Group discovery belongs to the controller's local WeChat DB watcher.
-        # The runner only reports an empty list so stale OCR results never leak in.
+        self._login_session = ""
+        self._login_status = ""
+        self._login_hash = ""
+        self._login_signature = ""
+        self._login_checked_at = 0.0
+        self._login_last_upload_at = 0.0
+        # Groups are refreshed on demand from the controller. The scan is
+        # expensive and touches the chat list, so it never runs on a timer.
         self.groups: list[str] = []
+        self._group_checked_at = 0.0
 
     def _build_adapter(self, typing: bool) -> SendAdapter:
         if self.mode == "simulated":
@@ -140,15 +148,7 @@ class Runner:
         if self._heartbeat_thread and self._heartbeat_thread.is_alive():
             return
 
-        self._heartbeat_client = RunnerClient(self.server, self.token)
-        payload = {
-            "agent_id": self.agent_id,
-            "name": self.name,
-            "mode": self.mode,
-            "version": __version__,
-            "capabilities": self.adapter.capabilities(),
-            "groups": self.groups,
-        }
+        self._heartbeat_client = RunnerClient(self.server, self.token, relay=self.client.relay)
 
         def beat() -> None:
             client = self._heartbeat_client
@@ -156,7 +156,16 @@ class Runner:
                 return
             while not self._heartbeat_stop.wait(8):
                 try:
-                    client.heartbeat(payload)
+                    client.heartbeat(
+                        {
+                            "agent_id": self.agent_id,
+                            "name": self.name,
+                            "mode": self.mode,
+                            "version": __version__,
+                            "capabilities": self.adapter.capabilities(),
+                            "groups": list(self.groups),
+                        }
+                    )
                 except Exception as exc:
                     if self.verbose:
                         log(f"后台心跳失败，稍后重试：{exc}")
@@ -175,6 +184,10 @@ class Runner:
         while True:
             try:
                 self.heartbeat()
+                if self.login_tick():
+                    time.sleep(1.5)
+                    continue
+                self.groups_tick()
                 job = self.client.claim({"agent_id": self.agent_id, "name": self.name, "mode": self.mode})
                 if not job:
                     self.harvest_tick()
@@ -196,6 +209,126 @@ class Runner:
             except KeyboardInterrupt:
                 log("执行端已停止")
                 return 0
+
+    def login_tick(self) -> bool:
+        """Capture a QR/login state only while the host asks for it."""
+        now = time.monotonic()
+        if now - self._login_checked_at < 1.2:
+            return bool(self._login_session)
+        self._login_checked_at = now
+        try:
+            pending = self.client.login_pending()
+        except FatalRunnerError:
+            raise
+        except RunnerClientError as exc:
+            if self.verbose:
+                log(f"登录请求检查跳过：{exc}")
+            return False
+        if not pending.get("requested"):
+            self._login_session = ""
+            self._login_status = ""
+            self._login_hash = ""
+            self._login_signature = ""
+            self._login_last_upload_at = 0.0
+            return False
+        session_id = str(pending.get("session_id") or "")
+        if not session_id:
+            return False
+        if not hasattr(self.adapter, "login_probe"):
+            self.client.login_update(
+                session_id,
+                "failed",
+                "当前执行端是演练模式，不能抓取微信二维码；请用 -Mode live -ConfirmLive 重启",
+                agent_id=self.agent_id,
+            )
+            self._login_session = ""
+            return False
+        self._login_session = session_id
+        try:
+            probe = self.adapter.login_probe()
+        except Exception as exc:
+            log(f"登录窗口探测失败：{exc}")
+            self.client.login_update(
+                session_id,
+                "failed",
+                f"登录窗口探测失败：{exc}",
+                agent_id=self.agent_id,
+            )
+            self._login_session = ""
+            return False
+        status = str(probe.get("status") or "failed")
+        image_hash = str(probe.get("image_hash") or "")
+        signature = f"{status}|{image_hash}"
+        changed = signature != self._login_signature
+        now_upload = time.monotonic()
+        should_upload = changed and (
+            status != "qr_ready"
+            or status != self._login_status
+            or now_upload - self._login_last_upload_at >= 3.0
+        )
+        if should_upload:
+            result = self.client.login_update(
+                session_id,
+                status,
+                str(probe.get("message") or ""),
+                str(probe.get("image_base64") or ""),
+                image_hash,
+                int(probe.get("width") or 0),
+                int(probe.get("height") or 0),
+                self.agent_id,
+            )
+            self._login_last_upload_at = now_upload
+            self._login_status = status
+            self._login_hash = image_hash
+            self._login_signature = signature
+            log(f"登录状态：{status} — {probe.get('message') or ''}")
+            remote = (result or {}).get("login") or {}
+            remote_status = str(remote.get("status") or "")
+            if remote_status in {"expired", "failed", "logged_in", "cancelled"} and remote_status != status:
+                log(f"登录会话已由宿主结束：{remote_status}")
+                self._login_session = ""
+                return False
+        if status in {"logged_in", "expired", "failed"}:
+            self._login_session = ""
+            return False
+        return True
+
+    def groups_tick(self) -> None:
+        """Scan groups only when the host explicitly asks for it."""
+        if self.mode != "live" or not hasattr(self.adapter, "list_groups"):
+            return
+        now = time.monotonic()
+        if now - self._group_checked_at < 3.0:
+            return
+        self._group_checked_at = now
+        try:
+            pending = self.client.groups_pending()
+        except FatalRunnerError:
+            raise
+        except RunnerClientError as exc:
+            if self.verbose:
+                log(f"群同步请求检查跳过：{exc}")
+            return
+        if not pending.get("requested"):
+            return
+        log("收到群同步请求，开始扫描微信会话")
+        try:
+            names = self.adapter.list_groups()
+        except Exception as exc:
+            log(f"群同步失败：{exc}")
+            try:
+                self.client.groups_report([], self.agent_id, f"群同步失败：{exc}")
+            except RunnerClientError as report_error:
+                log(f"群同步失败结果回传失败：{report_error}")
+            return
+        self.groups = list(names)
+        log(f"群同步完成，共 {len(self.groups)} 个群")
+        try:
+            self.client.groups_report(self.groups, self.agent_id)
+        except RunnerClientError as exc:
+            log(f"群同步结果回传失败：{exc}")
+            return
+        self.heartbeat(force=True)
 
     def harvest_tick(self) -> None:
         """Ask the console which watched groups are due, then collect images."""
@@ -589,6 +722,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="群渡虚拟机执行端")
     parser.add_argument("--server", default=os.getenv("GROUPFERRY_SERVER", "http://127.0.0.1:8788"))
     parser.add_argument("--token", default=os.getenv("GROUPFERRY_AGENT_TOKEN", "ferry-dev-token-change-me"))
+    parser.add_argument("--relay", default=os.getenv("GROUPFERRY_RELAY", ""))
+    parser.add_argument("--room", default=os.getenv("GROUPFERRY_RELAY_ROOM", ""))
+    parser.add_argument("--code", default=os.getenv("GROUPFERRY_RELAY_CODE", ""))
     parser.add_argument("--mode", choices=["simulated", "live"], default="simulated")
     parser.add_argument("--name", default=os.getenv("GROUPFERRY_RUNNER_NAME", f"{platform.node()} · 微信执行端"))
     parser.add_argument("--once", action="store_true", help="领取并执行一个任务后退出")
@@ -600,6 +736,12 @@ def main() -> None:
     if args.mode == "live" and not args.confirm_live:
         print("拒绝启动：真实模式需要同时添加 --confirm-live，并在群渡面板开启真实发送总开关。", file=sys.stderr)
         raise SystemExit(2)
+    relay = None
+    if args.relay:
+        if not args.room or not args.code:
+            print("使用中继时必须同时提供 --room 和 --code。", file=sys.stderr)
+            raise SystemExit(2)
+        relay = {"url": args.relay, "room": args.room, "code": args.code}
 
     mutex = 0
     if args.mode == "live":
@@ -613,6 +755,7 @@ def main() -> None:
         args.token,
         args.mode,
         args.name,
+        relay=relay,
         typing=not args.no_typing,
         once=args.once,
         verbose=args.verbose,

@@ -15,19 +15,70 @@ class FatalRunnerError(RunnerClientError):
 
 
 class RunnerClient:
-    def __init__(self, server: str, token: str) -> None:
+    def __init__(
+        self,
+        server: str,
+        token: str,
+        relay: dict[str, str] | None = None,
+    ) -> None:
         self.server = server.rstrip("/")
         self.client = httpx.Client(
             base_url=self.server,
             headers={"X-Agent-Token": token},
             timeout=httpx.Timeout(40, connect=10),
         )
+        self.relay = relay or None
+        self.relay_client = None
+        if self.relay:
+            self.relay_client = httpx.Client(
+                base_url=self.relay["url"].rstrip("/"),
+                timeout=httpx.Timeout(60, connect=15),
+            )
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        if self.relay:
+            return self._relay_request(method, path, **kwargs)
         try:
             response = self.client.request(method, path, **kwargs)
         except httpx.HTTPError as exc:
             raise RunnerClientError(f"无法连接控制台：{exc}") from exc
+        return self._handle(response)
+
+    def _relay_request(self, method: str, path: str, **kwargs: Any) -> Any:
+        return self._handle(self._relay_response(method, path, **kwargs))
+
+    def _relay_response(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        assert self.relay_client is not None and self.relay is not None
+        request = self.client.build_request(method, path, **kwargs)
+        body = request.read()
+        import base64
+
+        payload = {
+            "code": self.relay["code"],
+            "method": method,
+            "path": path,
+            "content_type": request.headers.get("content-type", "application/json"),
+            "body_base64": base64.b64encode(body).decode("ascii"),
+        }
+        try:
+            response = self.relay_client.post(
+                f"/v1/groupferry/rooms/{self.relay['room']}/call",
+                json=payload,
+            )
+        except httpx.HTTPError as exc:
+            raise RunnerClientError(f"无法连接中继：{exc}") from exc
+        if response.status_code >= 400:
+            raise RunnerClientError(_detail(response))
+        data = response.json()
+        body_bytes = base64.b64decode(str(data.get("body_base64") or ""))
+        fake = httpx.Response(
+            int(data.get("status") or 500),
+            content=body_bytes,
+            headers={"content-type": str(data.get("content_type") or "application/json")},
+        )
+        return fake
+
+    def _handle(self, response: httpx.Response) -> Any:
         if response.status_code in {401, 403}:
             detail = _detail(response)
             raise FatalRunnerError(detail)
@@ -45,8 +96,16 @@ class RunnerClient:
         return result.get("job") if result else None
 
     def download_asset(self, asset_id: str) -> bytes:
+        path = f"/api/runner/assets/{asset_id}"
+        if self.relay:
+            response = self._relay_response("GET", path)
+            if response.status_code in {401, 403}:
+                raise FatalRunnerError(_detail(response))
+            if response.status_code >= 400:
+                raise RunnerClientError(_detail(response))
+            return response.content
         try:
-            response = self.client.get(f"/api/runner/assets/{asset_id}")
+            response = self.client.get(path)
         except httpx.HTTPError as exc:
             raise RunnerClientError(f"下载图片失败：{exc}") from exc
         if response.status_code in {401, 403}:
@@ -101,8 +160,58 @@ class RunnerClient:
                 data["captured_at"] = captured_at
             return self._request("POST", "/api/runner/harvest/collect", files=files, data=data)
 
+    def login_pending(self) -> dict[str, Any]:
+        return self._request("GET", "/api/runner/login") or {"requested": False}
+
+    def groups_pending(self) -> dict[str, Any]:
+        return self._request("GET", "/api/runner/groups") or {"requested": False}
+
+    def groups_report(
+        self,
+        names: list[str],
+        agent_id: str,
+        error: str = "",
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/runner/groups/report",
+            json={
+                "names": names,
+                "agent_id": agent_id,
+                "error": error,
+            },
+        )
+
+    def login_update(
+        self,
+        session_id: str,
+        status: str,
+        message: str = "",
+        image_base64: str = "",
+        image_hash: str = "",
+        width: int = 0,
+        height: int = 0,
+        agent_id: str = "",
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/runner/login/update",
+            json={
+                "session_id": session_id,
+                "status": status,
+                "message": message,
+                "image_base64": image_base64,
+                "image_hash": image_hash,
+                "width": width,
+                "height": height,
+                "agent_id": agent_id,
+            },
+        )
+
     def close(self) -> None:
         self.client.close()
+        if self.relay_client is not None:
+            self.relay_client.close()
 
 
 def _detail(response: httpx.Response) -> str:
