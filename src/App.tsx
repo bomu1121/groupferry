@@ -38,7 +38,6 @@ const PAGE_TABS = [
   { key: "groups" as const, label: "群", icon: UsersRound, shortcut: "3" }
 ];
 
-const SIDEBAR_KEY = "groupferry.shell.sidebar";
 const SIDEBAR_WIDTH_KEY = "groupferry.shell.sidebar.width";
 const SIDEBAR_MIN = 220;
 const SIDEBAR_MAX = 380;
@@ -49,15 +48,6 @@ function initialView(): ViewKey {
   if (window.location.hash.includes("harvest")) return "harvest";
   if (window.location.hash.includes("groups")) return "groups";
   return "send";
-}
-
-function readSidebar(): boolean {
-  try {
-    if (window.innerWidth <= 820) return false;
-    return window.localStorage.getItem(SIDEBAR_KEY) !== "collapsed";
-  } catch {
-    return true;
-  }
 }
 
 function readSidebarWidth(): number {
@@ -76,7 +66,10 @@ export default function App() {
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [bootError, setBootError] = useState<string | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(readSidebar);
+  // Always start with the group rail open. The plugin iframe can be mounted at
+  // a transiently tiny width while the host lays out its panel; persisting that
+  // first frame made later opens look collapsed.
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
   const [menuOpen, setMenuOpen] = useState(false);
   const [active, setActive] = useState(true);
@@ -126,14 +119,6 @@ export default function App() {
   useEffect(() => {
     window.location.hash = `/${view}`;
   }, [view]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(SIDEBAR_KEY, sidebarOpen ? "open" : "collapsed");
-    } catch {
-      // Preference is optional.
-    }
-  }, [sidebarOpen]);
 
   useEffect(() => {
     try {
