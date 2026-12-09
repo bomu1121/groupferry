@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.0 - 2026-12-09
+
+- Add host-owned WeChat login sessions: the panel can request a QR, display it, and watch `waiting_agent → qr_ready → scanned → logged_in` without storing the image in SQLite, assets or logs.
+- Teach the Windows runner to find the WeChat login window, capture the full login card at native size, OCR the login prompts, auto-launch `Weixin.exe` when needed, and resume claiming jobs after login. It now sets per-monitor DPI awareness, restores hidden/minimized login cards, uses OpenCV QR detection as an OCR-independent fallback, ignores floating chat windows, treats a landscape window as a logged-in main window, reports black/white captures as locked-desktop failures, and clicks the login card's refresh once when the QR expires.
+- Add `/api/runner/login` and `/api/runner/login/update` to the loopback host API; QR payloads are accepted only from a token-authenticated runner.
+- Add a request mailbox to the existing sync server (`/v1/groupferry/rooms/*`) so a remote runner can reach the host through the existing WireGuard/HTTPS connection. The relay only forwards `/api/runner/*`, keeps bodies in memory and expires rooms after 12 hours.
+- Add relay configuration and pairing to the 群 page: save a relay URL, generate a 6-digit pairing code, copy the remote startup command, and see relay connection errors, pairing expiry, relay reachability and remote-agent online state.
+- Only allow QR login when the remote heartbeat reports `mode=live` and `capabilities.login=true`; simulated or older runners return an explicit failure instead of leaving the panel waiting.
+- Route remote image downloads through the relay as well, so a runner on another computer can fetch assets instead of accidentally calling its own `127.0.0.1:8788`.
+- The panel never opens a network connection itself; all relay calls stay behind `groupferry.runner` in the host.
+
+Verified: plugin `npm run verify`; host `cargo check` and 10/10 `groupferry` unit tests; sync-server `cargo test` 6/6; runner `unittest` 6/6 covering QR-without-OCR, no-QR rejection, blank capture, read-only logged-in detection, expiry refresh and scanned state; the logged-in WeChat smoke test only records `login.logged_in` and does not click. Real phone scanning and live WeChat login require an interactive desktop and were not performed without the user's consent.
+
+## 0.2.0 - 2026-12-09
+
+- Rework the panel as a host-native workbench: remove the duplicated in-iframe titlebar and icon rail, and replace them with one compact page tab bar.
+- Change the workspace from rail + sidebar + content to contextual sidebar + content, so the host rail is the only global navigation.
+- Compress page headers, empty states, cards and list rows to the density used by GitPane / WeekPane; use the host font and structural color tokens instead of the landing-page serif system.
+- Rebuild the main pages as real work surfaces: send has a three-column composer / target rail / send inspector, harvest has a watched-group rail plus a collection guide, records has a run list plus an "after send" guide, and groups has a real table plus a right-side add / preflight panel.
+- Collapse the contextual sidebar automatically below 820px and add a dismissible scrim, so a narrow pane opens on the work surface instead of underneath the sidebar.
+- Keep simulated / live sending switches, target-group validation and runner status visible; no safety path was removed.
+- Drop the unused bundled serif fonts, cutting the release payload substantially.
+
+Verified: `npm run verify` passes (JS 325.96kB / gzip 98.29kB, CSS 187.24kB / gzip 29.41kB); real dev WebView2 screenshots cover 转发 / 拾图 / 记录 / 群 in light and dark themes at 1591px; standalone viewport checks cover 900px, 850px and 700px, including the send inspector hiding below 1080px, groups collapsing to one column below 900px, and the sidebar becoming a scrim-backed overlay below 820px. Temporary test groups and watch groups were removed after the list check. The installed static site was rechecked in the host after removing `devPaneUrl`. `npm run package` produced 5 files / 133,692 bytes (130.6KiB) with SHA256 `b9817843792f7b9ef26e223cccf16ec5b7cb99c0e2cea79375f277fcb8fc99e5`.
+
 ## 0.1.0 - 2026-12-09
 
 - Split the original `group-ferry` FastAPI console, React frontend and Python WeChat runner into a Wensu `workbench` plugin.
