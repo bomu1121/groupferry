@@ -496,7 +496,7 @@ export function GroupsPage({
           </div>
 
           <p className="side-hint">
-            本地微信群同步尚未迁移；先手动添加群或等执行端心跳。真实发送要同时满足：面板总开关、执行端 --confirm-live。
+            群名通过执行端扫描微信会话同步：本机以 live 模式启动的执行端在线，或配置已配对的远端中继。执行端离线时仍可手动添加群。真实发送要同时满足：面板总开关、执行端 --confirm-live。
           </p>
         </div>
 
