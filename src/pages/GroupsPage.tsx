@@ -16,7 +16,7 @@ import {
   UsersRound,
   XCircle
 } from "lucide-react";
-import { api } from "../api";
+import { api, groupsWithAvatars } from "../api";
 import type { LoginStatus, RunnerInfo } from "../api";
 import type { Dashboard, TargetGroup, WeChatLocalStatus } from "../types";
 import { cn, relativeTime } from "../utils";
@@ -52,7 +52,7 @@ export function GroupsPage({
   const load = useCallback(async (showSpinner = false) => {
     if (showSpinner) setLoading(true);
     try {
-      const result = await api.groups();
+      const result = await groupsWithAvatars();
       setGroups(result.items);
     } catch (error) {
       notify(error instanceof Error ? error.message : "群列表载入失败", "error");

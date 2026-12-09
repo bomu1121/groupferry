@@ -53,6 +53,7 @@ export interface TargetGroup {
   enabled: boolean;
   source: string;
   wechat_username?: string;
+  has_avatar?: boolean;
   avatar_url?: string;
   avatar_updated_at?: string | null;
   created_at: string;

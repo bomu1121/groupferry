@@ -17,7 +17,7 @@ import {
   Type,
   UploadCloud
 } from "lucide-react";
-import { api } from "../api";
+import { api, groupsWithAvatars } from "../api";
 import { AssetImage } from "../components/AssetImage";
 import { pane } from "../lib/pane";
 import type {
@@ -568,7 +568,7 @@ export function SendPage({
 
   const loadGroups = useCallback(async () => {
     try {
-      const result = await api.groups();
+      const result = await groupsWithAvatars();
       setGroups(result.items);
       setSelectedGroups((current) => {
         const enabled = new Set(result.items.filter((group) => group.enabled).map((group) => group.id));

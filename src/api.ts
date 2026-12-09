@@ -250,6 +250,10 @@ export const api = {
   updateGroup: (id: string, payload: Partial<Pick<TargetGroup, "name" | "note" | "enabled">>) =>
     writeCall<TargetGroup>("updateGroup", { id, ...payload }),
   deleteGroup: (id: string) => writeCall<{ ok: boolean }>("deleteGroup", { id }),
+  groupAvatars: (ids: string[]) =>
+    rawCall<Record<string, { mime: string; base64: string }>>("groupferry.read", "avatarsData", {
+      ids
+    }),
   syncGroups: () => writeCall<WeChatLocalStatus>("syncGroups"),
 
   harvest: (params?: { group?: string; scope?: "all" | "new"; limit?: number }) =>
@@ -298,3 +302,48 @@ export const api = {
   events: (limit = 80) => readCall<{ items: EventRecord[] }>("events", { limit }),
   agents: () => readCall<{ items: Agent[] }>("agents")
 };
+
+/**
+ * Load the group list and hydrate cached avatars in one round.
+ *
+ * Avatar failures must never hide the list, so this falls back to initials.
+ */
+const avatarCache = new Map<string, { version: string; url: string }>();
+
+export async function groupsWithAvatars(): Promise<{ items: TargetGroup[] }> {
+  const result = await api.groups();
+  const versionOf = (group: TargetGroup) => group.avatar_updated_at ?? "";
+  const pending = result.items.filter((group) => {
+    if (!group.has_avatar) return false;
+    const cached = avatarCache.get(group.id);
+    return !cached || cached.version !== versionOf(group);
+  });
+  if (!pending.length) {
+    return {
+      items: result.items.map((group) => {
+        const cached = group.has_avatar ? avatarCache.get(group.id) : undefined;
+        return cached ? { ...group, avatar_url: cached.url } : group;
+      })
+    };
+  }
+  try {
+    const data = await api.groupAvatars(pending.map((group) => group.id));
+    for (const group of pending) {
+      const avatar = data[group.id];
+      if (avatar?.base64) {
+        avatarCache.set(group.id, {
+          version: versionOf(group),
+          url: `data:${avatar.mime};base64,${avatar.base64}`
+        });
+      }
+    }
+    return {
+      items: result.items.map((group) => {
+        const cached = group.has_avatar ? avatarCache.get(group.id) : undefined;
+        return cached ? { ...group, avatar_url: cached.url } : group;
+      })
+    };
+  } catch {
+    return result;
+  }
+}
