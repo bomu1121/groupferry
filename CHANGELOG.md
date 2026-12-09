@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Clear WeChat's blocking notices before scanning, sending or probing login. A disk-space notice is acknowledged through 知道了/确定/好的/关闭; a forced re-login notice clicks 进入微信 so the existing QR login flow can take over. Labels such as 退出登录 are never clicked, and a notice without a reachable button is closed with Escape only when it sits in the central band.
+- Treat a visible main window that says 为了你的账号安全，请重新登录 as a login state, not as logged in: the probe now handles the notice and retries instead of returning `logged_in`.
+
+Verified: runner unittest 18/18 (7 new popup cases plus a login-probe retry case); plugin `npm run verify` passes. Real WeChat was not clicked in this round; live popup dismissal still needs a desktop check with the real dialogs.
+
 ## 0.3.0 - 2026-12-09
 
 - Add host-owned WeChat login sessions: the panel can request a QR, display it, and watch `waiting_agent → qr_ready → scanned → logged_in` without storing the image in SQLite, assets or logs.
