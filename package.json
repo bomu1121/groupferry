@@ -9,9 +9,10 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b --pretty false",
+    "test:unit": "node --experimental-strip-types tools/test-sync-availability.mjs",
     "sdk:check": "node tools/check-sdk.mjs",
     "install:local": "npm run build && node tools/install-local.mjs",
-    "verify": "npm run typecheck && npm run sdk:check && npm run build && node tools/verify.mjs",
+    "verify": "npm run typecheck && npm run test:unit && npm run sdk:check && npm run build && node tools/verify.mjs",
     "package": "npm run build && node tools/package.mjs"
   },
   "dependencies": {

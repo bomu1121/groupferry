@@ -20,6 +20,7 @@ import { api } from "../api";
 import type { LoginStatus, RunnerInfo } from "../api";
 import type { Dashboard, TargetGroup, WeChatLocalStatus } from "../types";
 import { cn, relativeTime } from "../utils";
+import { resolveSyncAvailability } from "../lib/syncAvailability";
 import { Button, EmptyState, GroupAvatar, IconButton, Spinner, Toggle } from "../components/UI";
 
 type Notify = (message: string, kind?: "success" | "error" | "info") => void;
@@ -311,6 +312,11 @@ export function GroupsPage({
     relayAgentOnline &&
     runner?.relay?.agent_mode === "live" &&
     runner?.relay?.agent_login === true;
+  const syncAvailability = resolveSyncAvailability({
+    onlineLiveAgents: runner?.online_live_agents ?? 0,
+    relayAgentOnline,
+    relayAgentMode: runner?.relay?.agent_mode
+  });
   const loginAgentReady = relayAgentOnline
     ? relayAgentCanCapture
     : (runner?.online_live_agents ?? 0) > 0;
@@ -623,12 +629,14 @@ export function GroupsPage({
                         ? sync.last_error || "上次同步失败"
                         : sync?.last_sync
                           ? `上次同步 ${relativeTime(sync.last_sync)}`
-                          : "还没有从微信同步过"}
+                          : syncAvailability.ready
+                            ? "还没有从微信同步过"
+                            : syncAvailability.reason}
                   </span>
                   <Button
                     onClick={() => void startSync()}
-                    disabled={syncBusy || !relayAgentOnline}
-                    title={relayAgentOnline ? "让远端执行端扫描微信会话" : "远端执行端不在线"}
+                    disabled={syncBusy || !syncAvailability.ready}
+                    title={syncAvailability.reason}
                   >
                     <RefreshCw size={14} /> {sync?.running ? "同步中" : "从微信同步"}
                   </Button>
