@@ -1,0 +1,1728 @@
+from __future__ import annotations
+
+import ctypes
+import difflib
+import hashlib
+import io
+import json
+import random
+import re
+import shutil
+import struct
+import tempfile
+import time
+import unicodedata
+from pathlib import Path
+from typing import Any
+
+from .base import AdapterError, SafetyError
+from .image_vision import find_image_bubbles
+
+_VK_CONTROL = 0x11
+_VK_MENU = 0x12
+_VK_A = 0x41
+_VK_C = 0x43
+_VK_F = 0x46
+_VK_V = 0x56
+_VK_RETURN = 0x0D
+_VK_ESCAPE = 0x1B
+_VK_BACK = 0x08
+_TIME_LIKE = re.compile(
+    r"^(昨天|今天|前天|星期[一二三四五六日]|\d{1,2}:\d{2}|\d{4}/\d{1,2}/\d{1,2}|[(\uFF08]\d+[)\uFF09])$"
+)
+_GROUP_HEADER = re.compile(r"^(?P<name>.+?)\s*[(\uFF08]\s*(?P<count>\d+)\s*[)\uFF09]\s*$")
+_GROUP_PREVIEW = re.compile(
+    r"^\[[^\]]{1,12}条\]|^[^:：]{1,32}[:：]|群里|群聊|加入了群|撤回了一条消息|拍了拍"
+)
+_MERGE_ACTION_WORDS = ("合并转发", "合并", "转发")
+_FORWARD_SEND_WORDS = ("发送", "确定", "完成")
+
+
+def _pixels_differ(before, after, threshold: float = 1.5) -> bool:
+    """True when two small grayscale crops differ enough to be a real change."""
+    if before is None or after is None:
+        return False
+    if getattr(before, "size", None) != getattr(after, "size", None):
+        return True
+    from PIL import ImageChops, ImageStat
+
+    diff = ImageChops.difference(before, after)
+    return sum(ImageStat.Stat(diff).mean) / 3 > threshold
+
+
+def _normalize(value: str) -> str:
+    text = (value or "").strip()
+    # WeChat renders some group names with compatibility characters that the
+    # local DB stores differently: "求生²" in contact.db shows up as "求生2"
+    # in the window (and OCR reads it back as "求生2"). NFKC unifies those.
+    text = unicodedata.normalize("NFKC", text)
+    text = re.sub(r"[\s\u3000]+", "", text)
+    text = re.sub(r"[(\uFF08]\d+[)\uFF09]$", "", text)
+    text = re.sub(r"[『』「」《》【】\[\]()\uFF08\uFF09<>]", "", text)
+    text = text.strip(".,;:!?~-_")
+    return text
+
+
+def _matches(actual: str, target: str) -> bool:
+    left, right = _normalize(actual), _normalize(target)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    if min(len(left), len(right)) >= 3 and (left in right or right in left):
+        return abs(len(left) - len(right)) <= 4
+    return difflib.SequenceMatcher(None, left, right).ratio() >= 0.9
+
+
+_TRAILING_WHEN = re.compile(
+    r"(?:昨天|前天|星期[一二三四五六日天])?\s*\d{1,2}:\d{2}$"
+)
+
+
+def _strip_row_when(text: str) -> str:
+    """Drop the timestamp WeChat glues onto a session title (e.g. 昨天23:46)."""
+    cleaned = _TRAILING_WHEN.sub("", (text or "").strip())
+    return cleaned.rstrip(" .\u2026-")
+
+
+class VisualAdapter:
+    """Operate WeChat 4.2.x like a person: screenshot, clipboard, keyboard, mouse.
+
+    WeChat 4.2 exposes no UIA/MSAA tree at all, so wxauto cannot work. Every
+    chat switch is guarded twice: the search box must show the target, the
+    first result row must show it, and the opened header must OCR back to it.
+    """
+
+    mode = "live"
+    supports_merged_forward = True
+    supports_harvest = True
+
+    def __init__(self, typing: bool = True, debug: bool = False) -> None:
+        if not hasattr(ctypes, "windll"):
+            raise AdapterError("视觉适配器只能在 Windows 会话中运行")
+        import win32con  # noqa: F401
+        import win32clipboard  # noqa: F401
+        import win32gui  # noqa: F401
+
+        try:
+            from PIL import ImageGrab  # noqa: F401
+        except ImportError as exc:
+            raise AdapterError("缺少 Pillow，无法截图") from exc
+        try:
+            from rapidocr_onnxruntime import RapidOCR  # noqa: F401
+        except ImportError as exc:
+            raise AdapterError("缺少 rapidocr-onnxruntime，无法校验群名") from exc
+
+        self.typing = typing
+        self.debug = debug
+        self.group = ""
+        self._actions: list[dict[str, Any]] = []
+        self._ocr_engine = None
+        self._last_text = ""
+        self._before_send = None
+        self._hwnd = 0
+
+    # ---------- low level ----------
+
+    def _record(self, action: str, **detail: Any) -> None:
+        self._actions.append({"action": action, **detail})
+
+    @property
+    def _win32gui(self):
+        import win32gui
+
+        return win32gui
+
+    @property
+    def _win32clipboard(self):
+        import win32clipboard
+
+        return win32clipboard
+
+    def _ocr(self):
+        if self._ocr_engine is None:
+            from rapidocr_onnxruntime import RapidOCR
+
+            self._ocr_engine = RapidOCR()
+        return self._ocr_engine
+
+    def _find_window(self) -> tuple[int, tuple[int, int, int, int]]:
+        win32gui = self._win32gui
+        found: list[tuple[int, tuple[int, int, int, int]]] = []
+
+        def visit(hwnd: int, _extra: Any) -> bool:
+            if win32gui.GetClassName(hwnd) != "Qt51514QWindowIcon":
+                return True
+            title = win32gui.GetWindowText(hwnd) or ""
+            if "微信" not in title:
+                return True
+            rect = win32gui.GetWindowRect(hwnd)
+            width, height = rect[2] - rect[0], rect[3] - rect[1]
+            if width >= 500 and height >= 400:
+                found.append((hwnd, rect))
+            return True
+
+        win32gui.EnumWindows(visit, None)
+        if not found:
+            if self._enter_if_needed():
+                win32gui.EnumWindows(visit, None)
+        if not found:
+            raise AdapterError("未找到微信 4.x 主窗口（是否已登录？）")
+        return max(found, key=lambda item: (item[1][2] - item[1][0]) * (item[1][3] - item[1][1]))
+
+    def _enter_if_needed(self) -> bool:
+        """After a restart WeChat may sit on the account card. Click 进入微信."""
+        win32gui = self._win32gui
+        candidates: list[tuple[int, tuple[int, int, int, int]]] = []
+
+        def visit(hwnd: int, _extra: Any) -> bool:
+            if win32gui.GetClassName(hwnd) != "Qt51514QWindowIcon":
+                return True
+            if "微信" not in (win32gui.GetWindowText(hwnd) or ""):
+                return True
+            rect = win32gui.GetWindowRect(hwnd)
+            width, height = rect[2] - rect[0], rect[3] - rect[1]
+            if 240 <= width < 700 and 280 <= height < 700:
+                candidates.append((hwnd, rect))
+            return True
+
+        win32gui.EnumWindows(visit, None)
+        if not candidates:
+            return False
+        hwnd, rect = max(candidates, key=lambda item: (item[1][2] - item[1][0]) * (item[1][3] - item[1][1]))
+        try:
+            win32gui.ShowWindow(hwnd, 9)
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+        time.sleep(0.5)
+        items = self._ocr_items(self._grab(rect), origin=(rect[0], rect[1]))
+        hits = [item for item in items if "进入微信" in _normalize(item["text"])]
+        if not hits:
+            return False
+        self._click_item(hits[0])
+        self._record("wechat.enter_clicked")
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            time.sleep(1.0)
+            found: list[int] = []
+
+            def visit_main(candidate: int, _extra: Any) -> bool:
+                if win32gui.GetClassName(candidate) != "Qt51514QWindowIcon":
+                    return True
+                if "微信" not in (win32gui.GetWindowText(candidate) or ""):
+                    return True
+                current = win32gui.GetWindowRect(candidate)
+                if current[2] - current[0] >= 700 and current[3] - current[1] >= 500:
+                    found.append(candidate)
+                return True
+
+            win32gui.EnumWindows(visit_main, None)
+            if found:
+                self._record("wechat.entered")
+                return True
+        return False
+
+    def _activate(self) -> tuple[int, tuple[int, int, int, int]]:
+        user32 = ctypes.windll.user32
+        hwnd, rect = self._find_window()
+        self._hwnd = hwnd
+        if user32.GetForegroundWindow() != hwnd:
+            if not self._win32gui.IsWindowVisible(hwnd):
+                self._win32gui.ShowWindow(hwnd, 5)  # SW_SHOW from tray
+            else:
+                self._win32gui.ShowWindow(hwnd, 9)  # SW_RESTORE
+            for _ in range(3):
+                try:
+                    self._win32gui.SetForegroundWindow(hwnd)
+                except Exception:
+                    pass
+                user32.keybd_event(_VK_MENU, 0, 0, 0)
+                user32.keybd_event(_VK_MENU, 0, 2, 0)
+                time.sleep(0.25)
+                if user32.GetForegroundWindow() == hwnd:
+                    break
+            if user32.GetForegroundWindow() != hwnd:
+                try:
+                    user32.SwitchToThisWindow(hwnd, True)
+                except Exception:
+                    pass
+                time.sleep(0.3)
+        if user32.GetForegroundWindow() != hwnd:
+            raise AdapterError("无法激活微信窗口，拒绝在没有焦点时发送")
+        return hwnd, rect
+
+    @staticmethod
+    def _key(vk: int, up: bool = False) -> None:
+        ctypes.windll.user32.keybd_event(vk, 0, 2 if up else 0, 0)
+
+    def _combo(self, modifier: int, vk: int) -> None:
+        self._key(modifier)
+        self._key(vk)
+        self._key(vk, True)
+        self._key(modifier, True)
+
+    def _press(self, vk: int) -> None:
+        self._key(vk)
+        self._key(vk, True)
+
+    def _click(self, x: int, y: int) -> None:
+        user32 = ctypes.windll.user32
+        user32.SetCursorPos(int(x), int(y))
+        time.sleep(0.12)
+        user32.mouse_event(0x0002, 0, 0, 0, 0)
+        time.sleep(0.05)
+        user32.mouse_event(0x0004, 0, 0, 0, 0)
+
+    def _right_click(self, x: int, y: int) -> None:
+        user32 = ctypes.windll.user32
+        user32.SetCursorPos(int(x), int(y))
+        time.sleep(0.15)
+        user32.mouse_event(0x0008, 0, 0, 0, 0)
+        time.sleep(0.06)
+        user32.mouse_event(0x0010, 0, 0, 0, 0)
+
+    def _wheel(self, x: int, y: int, steps: int) -> None:
+        user32 = ctypes.windll.user32
+        user32.SetCursorPos(int(x), int(y))
+        time.sleep(0.12)
+        user32.mouse_event(0x0800, 0, 0, -120 * int(steps), 0)
+
+    def _clipboard_text(self, text: str) -> None:
+        clipboard = self._win32clipboard
+        for attempt in range(5):
+            try:
+                clipboard.OpenClipboard()
+                break
+            except Exception:
+                if attempt == 4:
+                    raise AdapterError("无法写入剪贴板：剪贴板被其他程序占用")
+                time.sleep(0.2)
+        try:
+            clipboard.EmptyClipboard()
+            clipboard.SetClipboardText(text, clipboard.CF_UNICODETEXT)
+        finally:
+            clipboard.CloseClipboard()
+
+    def _clipboard_file(self, path: Path) -> None:
+        target = str(path.resolve())
+        payload = struct.pack("<IiiII", 20, 0, 0, 0, 1)
+        payload += (target + "\0").encode("utf-16le") + b"\0\0"
+        clipboard = self._win32clipboard
+        for attempt in range(5):
+            try:
+                clipboard.OpenClipboard()
+                break
+            except Exception:
+                if attempt == 4:
+                    raise AdapterError("无法写入剪贴板：剪贴板被其他程序占用")
+                time.sleep(0.2)
+
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+        kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalFree.restype = ctypes.c_void_p
+        kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+        user32.SetClipboardData.restype = ctypes.c_void_p
+        user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+
+        handle = kernel32.GlobalAlloc(0x0002 | 0x0040, len(payload))
+        if not handle:
+            clipboard.CloseClipboard()
+            raise AdapterError("无法为图片分配剪贴板内存")
+        owned = True
+        try:
+            pointer = kernel32.GlobalLock(handle)
+            if not pointer:
+                raise AdapterError("无法锁定图片剪贴板内存")
+            try:
+                ctypes.memmove(pointer, payload, len(payload))
+            finally:
+                kernel32.GlobalUnlock(handle)
+            clipboard.EmptyClipboard()
+            if not user32.SetClipboardData(15, handle):  # CF_HDROP
+                raise AdapterError("无法把图片写入剪贴板")
+            owned = False
+        finally:
+            clipboard.CloseClipboard()
+            if owned:
+                kernel32.GlobalFree(handle)
+
+    def _grab(self, box: tuple[int, int, int, int]):
+        from PIL import ImageGrab
+
+        return ImageGrab.grab(bbox=box)
+
+    def _ocr_lines(self, image) -> list[tuple[str, float]]:
+        return [(item["text"], item["score"]) for item in self._ocr_items(image)]
+
+    def _ocr_items(
+        self,
+        image,
+        origin: tuple[int, int] = (0, 0),
+        max_y: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """OCR a crop and keep screen-space boxes so results can be clicked."""
+        from PIL import Image
+
+        width, height = image.size
+        factor = 4 if max(width, height) <= 900 else 2
+        scaled = image.resize((max(width, 1) * factor, max(height, 1) * factor), Image.LANCZOS)
+        result, _ = self._ocr()(scaled)
+        origin_x, origin_y = origin
+        items: list[dict[str, Any]] = []
+        for item in result or []:
+            try:
+                box = item[0]
+                text = str(item[1]).strip()
+                score = float(item[2])
+            except (IndexError, TypeError, ValueError):
+                continue
+            xs = [float(point[0]) / factor for point in box]
+            ys = [float(point[1]) / factor for point in box]
+            top = min(ys)
+            if not text or (max_y is not None and top > max_y):
+                continue
+            items.append(
+                {
+                    "text": text,
+                    "score": score,
+                    "x1": origin_x + min(xs),
+                    "y1": origin_y + top,
+                    "x2": origin_x + max(xs),
+                    "y2": origin_y + max(ys),
+                }
+            )
+        return items
+
+    def _click_item(self, item: dict[str, Any], jitter: int = 4) -> None:
+        center_x = int((item["x1"] + item["x2"]) / 2)
+        center_y = int((item["y1"] + item["y2"]) / 2)
+        self._click(
+            center_x + random.randint(-jitter, jitter),
+            center_y + random.randint(-jitter, jitter),
+        )
+
+    def debug_dump(self, label: str, rect: tuple[int, int, int, int] | None = None) -> Path:
+        """Save a window screenshot plus OCR boxes for calibration."""
+        if rect is None:
+            _, rect = self._activate()
+        left, top, right, bottom = rect
+        image = self._grab(rect)
+        target = Path(tempfile.gettempdir()) / "groupferry-debug"
+        target.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        image_path = target / f"{stamp}-{label}.png"
+        image.save(image_path)
+        items = self._ocr_items(image, origin=(left, top))
+        (target / f"{stamp}-{label}.json").write_text(
+            json.dumps({"rect": rect, "items": items}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        self._record("debug.dump", label=label, path=str(image_path), rect=rect)
+        return image_path
+
+    # ---------- chat ----------
+
+    def _header_bands(self, rect: tuple[int, int, int, int]) -> list[tuple[int, int]]:
+        """Candidate y offsets (from the window top) for the chat title row.
+
+        WeChat 4.2 keeps the title row at a fixed pixel height below the window
+        title bar. The old 8.5%-15.5% band reached into the message list, so a
+        chat bubble could be OCRed instead of the title before a send. Crop
+        close around the title first, then fall back to relative bands.
+        """
+        _, top, _, bottom = rect
+        height = bottom - top
+        scale = 1.0
+        try:
+            dpi = ctypes.windll.user32.GetDpiForWindow(self._hwnd)
+            if dpi:
+                scale = max(1.0, dpi / 96.0)
+        except Exception:
+            pass
+        return [
+            (int(36 * scale), int(82 * scale)),
+            (int(height * 0.060), int(height * 0.115)),
+            (int(height * 0.070), int(height * 0.140)),
+        ]
+
+    def _header_match(
+        self, rect: tuple[int, int, int, int], target: str
+    ) -> tuple[str, float, str]:
+        """Find the chat title that matches ``target`` in the header row(s)."""
+        left, top, right, bottom = rect
+        width = right - left
+        fallback = ("", 0.0, "")
+        for y1, y2 in self._header_bands(rect):
+            image = self._grab((left + int(width * 0.345), top + y1, right - 10, top + y2))
+            lines = [
+                item
+                for item in self._ocr_lines(image)
+                if item[1] >= 0.30 and not _TIME_LIKE.match(_normalize(item[0]))
+            ]
+            if not lines:
+                continue
+            ranked = sorted(lines, key=lambda item: item[1], reverse=True)
+            for text, score in ranked:
+                if _matches(text, target):
+                    return text, score, "exact"
+            for text, score in ranked:
+                accepted, level = self._header_accepted(text, target)
+                if accepted:
+                    return text, score, level
+            if not fallback[0]:
+                text, score = ranked[0]
+                fallback = (text, score, "")
+        return fallback
+
+    def _header_accepted(self, actual: str, target: str) -> tuple[bool, str]:
+        if _matches(actual, target):
+            return True, "exact"
+        left, right = _normalize(actual), _normalize(target)
+        if min(len(left), len(right)) < 4 or abs(len(left) - len(right)) > 2:
+            return False, ""
+        ratio = difflib.SequenceMatcher(None, left, right).ratio()
+        same_edges = left[:2] == right[:2] and left[-1] == right[-1]
+        same_slots = sum(1 for index, char in enumerate(right) if index < len(left) and left[index] == char)
+        if ratio >= 0.5 and same_edges and same_slots >= 3:
+            return True, "fuzzy"
+        return False, ""
+
+    def _assert_header(self, target: str) -> str:
+        _, rect = self._activate()
+        actual, score, level = self._header_match(rect, target)
+        if score < 0.45 or not level:
+            raise SafetyError(
+                f"发送前群名校验失败：期望「{target}」，截图识别为「{actual or '无法识别'}」"
+            )
+        if level != "exact":
+            self._record("header.fuzzy", expected=target, actual=actual, score=score)
+        return actual
+
+    def _chat_header_text(self, rect: tuple[int, int, int, int]) -> str:
+        """Return the raw chat title, including a group's member count."""
+        left, top, right, _bottom = rect
+        width = right - left
+        y1, y2 = self._header_bands(rect)[0]
+        box = (left + int(width * 0.345), top + y1, right - 10, top + y2)
+        items = self._ocr_items(self._grab(box), origin=(box[0], box[1]))
+        items = [item for item in items if item["score"] >= 0.30]
+        items.sort(key=lambda item: (item["y1"], item["x1"]))
+        return " ".join(item["text"] for item in items).strip()
+
+    @staticmethod
+    def _group_name_from_header(header: str) -> str:
+        match = _GROUP_HEADER.match(header.strip())
+        if not match:
+            return ""
+        if int(match.group("count")) < 2:
+            return ""
+        name = match.group("name").strip()
+        return name if len(name) >= 2 else ""
+
+    def _wait_search_result(self, target: str, rect: tuple[int, int, int, int], timeout: float = 4.0) -> None:
+        item = self._wait_search_result_item(target, rect, timeout)
+        # WeChat 4.2 ignores synthetic clicks that land on the title glyphs;
+        # the avatar 32px to the left selects the row reliably.
+        click_x = int(item["x1"]) - 30
+        if click_x < rect[0] + 8:
+            click_x = int((item["x1"] + item["x2"]) / 2)
+        self._click(click_x, int((item["y1"] + item["y2"]) / 2))
+        self._record(
+            "search.clicked",
+            text=item["text"],
+            x=click_x,
+            y=int((item["y1"] + item["y2"]) / 2),
+        )
+
+    def _wait_search_result_item(
+        self, target: str, rect: tuple[int, int, int, int], timeout: float = 4.0
+    ) -> dict[str, Any]:
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        # Search results live in the left panel under the search box. OCR the
+        # actual rows and click the matching text box instead of guessing.
+        box = (
+            left + 5,
+            top + int(height * 0.19),
+            left + int(width * 0.52),
+            top + int(height * 0.58),
+        )
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            items = self._ocr_items(self._grab(box), origin=(box[0], box[1]))
+            last = " ".join(item["text"] for item in items)
+            candidates = [
+                item
+                for item in items
+                if item["score"] >= 0.45 and _matches(item["text"], target)
+            ]
+            if candidates:
+                # Real chats sit at the top under the "群聊" header; the
+                # "搜索网络结果" rows below repeat the same text and can score
+                # slightly higher, so pick the topmost row inside that section
+                # instead of ranking by OCR confidence.
+                section_words = (
+                    "群聊",
+                    "联系人",
+                    "聊天记录",
+                    "搜索网络结果",
+                    "收藏",
+                    "公众号",
+                    "朋友圈",
+                    "服务号",
+                )
+                labels = [
+                    item
+                    for item in items
+                    if item["score"] >= 0.45
+                    and any(word in _normalize(item["text"]) for word in section_words)
+                ]
+                # Each row belongs to the nearest section header above it.
+                # Real chats (群聊 / 联系人 / 公众号) are safe; rows under
+                # 搜索网络结果 or 聊天记录 would open a browser or a
+                # message-history panel instead of the conversation.
+                labels.sort(key=lambda it: it["y1"])
+
+                def section_of(item: dict[str, Any]) -> str:
+                    above = [it for it in labels if it["y1"] <= item["y1"] + 4]
+                    return _normalize(above[-1]["text"]) if above else ""
+
+                pool = [
+                    item
+                    for item in candidates
+                    if "搜索网络" not in section_of(item)
+                    and "聊天记录" not in section_of(item)
+                ]
+                if not pool:
+                    time.sleep(0.35)
+                    continue
+                best = min(pool, key=lambda item: item["y1"])
+                self._record("search.result", text=last, matched=best["text"])
+                return best
+            time.sleep(0.35)
+        raise SafetyError(f"搜索结果未出现「{target}」（识别到：{last or '空'}）")
+
+    def _focus_search(self, rect: tuple[int, int, int, int]) -> None:
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        header = (left + 5, top + 5, left + int(width * 0.5), top + int(height * 0.22))
+        items = self._ocr_items(self._grab(header), origin=(header[0], header[1]))
+        hits = [item for item in items if "搜索" in _normalize(item["text"])]
+        if hits:
+            self._click_item(min(hits, key=lambda item: item["y1"]))
+            self._record("search.focus", via="ocr", text=hits[0]["text"])
+        else:
+            self._click(left + int(width * 0.184), top + int(height * 0.147))
+            self._record("search.focus", via="ratio")
+
+    def _find_session_row(
+        self, target: str, rect: tuple[int, int, int, int]
+    ) -> dict[str, Any] | None:
+        """Find ``target`` among the chat rows already visible on the left.
+
+        Clicking a real row avoids the search dropdown, where network
+        suggestions sit above the actual chat and can steal the click.
+        """
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        # A leftover search dropdown overlays the first rows with network
+        # suggestions that share the target text. Dismiss it by clicking the
+        # empty composer: a global ESC hides WeChat 4.2 to the tray, and
+        # clicking the transcript can open an image viewer.
+        self._click(left + int(width * 0.62), bottom - int(height * 0.16))
+        time.sleep(0.35)
+        box = (
+            left + int(width * 0.095),
+            top + int(height * 0.20),
+            left + int(width * 0.38),
+            bottom - int(height * 0.02),
+        )
+        items = self._ocr_items(self._grab(box), origin=(box[0], box[1]))
+        rows: list[dict[str, Any]] = []
+        for item in items:
+            text = _strip_row_when(str(item["text"]))
+            if item["score"] < 0.5 or len(text.strip()) < 3:
+                continue
+            # OCR sometimes glues a preview on: "群名 某人: 说的话". The
+            # title is the part before the first colon.
+            head = re.split(r"[:：]", text, maxsplit=1)[0].strip()
+            pick = ""
+            for candidate in (text, head):
+                if _TIME_LIKE.match(_normalize(candidate)):
+                    continue
+                if _matches(candidate, target):
+                    pick = candidate
+                    break
+            if pick:
+                rows.append({**item, "text": pick})
+        if not rows:
+            return None
+        rows.sort(key=lambda item: item["y1"])
+        return rows[0]
+
+    def open_group(self, group: str) -> None:
+        target = group.strip()
+        if not target:
+            raise AdapterError("目标群名称为空")
+        hwnd, rect = self._activate()
+        self.group = target
+        # Already inside it? Repeat harvests of the same group need no click.
+        actual, score, level = self._header_match(rect, target)
+        if score >= 0.45 and level:
+            self._record(
+                "chat.opened",
+                group=target,
+                engine="visual",
+                header=actual,
+                header_match=level,
+                via="already-open",
+                hwnd=hwnd,
+            )
+            return
+        last_error: Exception | None = None
+        # Fastest and safest: the chat row is already on screen.
+        for attempt in range(2):
+            row = self._find_session_row(target, rect)
+            if not row:
+                break
+            # WeChat 4.2 ignores synthetic clicks on the title text; the
+            # avatar strip on the same row selects the chat reliably.
+            self._click(
+                int(row["x1"]) - 32,
+                int((row["y1"] + row["y2"]) / 2),
+            )
+            time.sleep(0.8 + random.random() * 0.3)
+            actual, score, level = self._header_match(rect, target)
+            if score >= 0.45 and level:
+                self._record(
+                    "chat.opened",
+                    group=target,
+                    engine="visual",
+                    header=actual,
+                    header_match=level,
+                    via="session-list",
+                    hwnd=hwnd,
+                )
+                if level != "exact":
+                    self._record(
+                        "header.fuzzy", expected=target, actual=actual, score=score
+                    )
+                return
+            if self.debug:
+                self.debug_dump(f"session-mismatch-{attempt + 1}", rect)
+        for attempt in range(2):
+            self._focus_search(rect)
+            time.sleep(0.35 + random.random() * 0.2)
+            composer = self._composer_pixels(rect)
+            self._combo(_VK_CONTROL, _VK_A)
+            time.sleep(0.15)
+            self._clipboard_text(target)
+            self._combo(_VK_CONTROL, _VK_V)
+            time.sleep(0.9 + random.random() * 0.3)
+            if _pixels_differ(composer, self._composer_pixels(rect)):
+                # The click never reached the search box, so Ctrl+V landed in
+                # the chat composer and left the group name as a draft. Clear
+                # it before a later Enter would send it to a real group.
+                self._clear_composer(rect)
+                raise SafetyError(
+                    "搜索框没有拿到焦点，群名被粘进了聊天输入框；已清空草稿，没有发送"
+                )
+            try:
+                self._wait_search_result(target, rect)
+            except SafetyError as exc:
+                last_error = exc
+                if self.debug:
+                    self.debug_dump(f"search-miss-{attempt + 1}", rect)
+                continue
+            time.sleep(0.9 + random.random() * 0.3)
+            actual, score, level = self._header_match(rect, target)
+            if score >= 0.45 and level:
+                self._record(
+                    "chat.opened",
+                    group=target,
+                    engine="visual",
+                    header=actual,
+                    header_match=level,
+                    hwnd=hwnd,
+                )
+                if level != "exact":
+                    self._record("header.fuzzy", expected=target, actual=actual, score=score)
+                return
+            last_error = SafetyError(
+                f"打开会话后群名校验失败：期望「{target}」，识别为「{actual or '无法识别'}」"
+            )
+            self._record(
+                "chat.mismatch",
+                expected=target,
+                actual=actual,
+                score=score,
+                attempt=attempt + 1,
+            )
+            if self.debug:
+                self.debug_dump(f"header-mismatch-{attempt + 1}", rect)
+        raise last_error or SafetyError(f"无法打开目标会话「{target}」")
+
+    def prepare_chat(self) -> None:
+        hwnd, rect = self._activate()
+        self._scroll_to_bottom(rect)
+        self._record("chat.bottom", group=self.group)
+
+    def _message_box(self, rect: tuple[int, int, int, int]):
+        left, top, right, bottom = rect
+        return (left + 340, bottom - 470, right - 20, bottom - 110)
+
+    def _composer_pixels(self, rect: tuple[int, int, int, int]):
+        """Small grayscale crop of just the chat input box.
+
+        Only the composer lives in this band, so a changed crop means text
+        landed there, while a new incoming message above never trips it.
+        """
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        box = (
+            left + int(width * 0.44),
+            top + int(height * 0.77),
+            right - int(width * 0.03),
+            top + int(height * 0.87),
+        )
+        return self._grab(box).convert("L").resize((120, 24))
+
+    def _clear_composer(self, rect: tuple[int, int, int, int]) -> bool:
+        """Select all in the input box and delete it. Never presses Enter."""
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        before = self._composer_pixels(rect)
+        self._click(left + int(width * 0.62), bottom - int(height * 0.16))
+        time.sleep(0.15)
+        self._combo(_VK_CONTROL, _VK_A)
+        time.sleep(0.12)
+        self._press(_VK_BACK)
+        time.sleep(0.15)
+        if _pixels_differ(before, self._composer_pixels(rect)):
+            self._record("composer.cleared")
+            return True
+        return False
+
+    def _snapshot(self, rect: tuple[int, int, int, int]):
+        from PIL import Image
+
+        image = self._grab(self._message_box(rect)).convert("L").resize((160, 80))
+        return image
+
+    def _text_visible(self, rect: tuple[int, int, int, int], text: str) -> bool:
+        needle = _normalize(text)[:12]
+        if len(needle) < 2:
+            return False
+        lines = self._ocr_lines(self._grab(self._message_box(rect)))
+        haystack = _normalize("".join(line for line, _score in lines))
+        return needle in haystack
+
+    def wait_delivery(self, timeout: float = 8.0) -> bool | None:
+        _, rect = self._activate()
+        from PIL import ImageChops, ImageStat
+
+        deadline = time.monotonic() + timeout
+        confirmed = False
+        wrong_chat = ""
+        while time.monotonic() < deadline:
+            if self._last_text and self._text_visible(rect, self._last_text):
+                _, score, level = self._header_match(rect, self.group)
+                if score >= 0.45 and level:
+                    confirmed = True
+                else:
+                    wrong_chat = self._chat_header_text(rect) or "无法识别"
+                break
+            if self._before_send is not None:
+                diff = ImageChops.difference(self._before_send, self._snapshot(rect))
+                if sum(ImageStat.Stat(diff).mean) / 3 > 1.5:
+                    # Pixels changing only proves the pane moved; it could be
+                    # another chat, a search result, or a stray click. Never
+                    # call that a delivery unless the header is still ours.
+                    _, score, level = self._header_match(rect, self.group)
+                    if score >= 0.45 and level:
+                        confirmed = True
+                    else:
+                        wrong_chat = self._chat_header_text(rect) or "无法识别"
+                    break
+            time.sleep(0.4)
+        if confirmed and not wrong_chat:
+            self._record("delivery.confirmed", group=self.group)
+            return True
+        if wrong_chat:
+            self._record("delivery.wrong_chat", group=self.group, actual=wrong_chat)
+        else:
+            self._record("delivery.unverified", group=self.group)
+        return None
+
+    def send_text(self, text: str) -> None:
+        if not text.strip():
+            raise AdapterError("文本内容为空")
+        if _normalize(text) == _normalize(self.group):
+            raise SafetyError("拒绝把群名本身当成消息发送")
+        hwnd, rect = self._activate()
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        self._assert_header(self.group)
+        # A draft left behind by an earlier run would be glued to this text,
+        # so start from an empty input box.
+        self._clear_composer(rect)
+        self._before_send = self._snapshot(rect)
+        self._last_text = text
+        composer = self._composer_pixels(rect)
+        self._click(left + int(width * 0.75), bottom - int(height * 0.11))
+        time.sleep(0.2)
+        self._clipboard_text(text)
+        self._combo(_VK_CONTROL, _VK_V)
+        time.sleep(0.45)
+        # Re-check right before Enter: the 0.45s paste window is enough for a
+        # second process to switch chats and swallow the message elsewhere.
+        self._assert_header(self.group)
+        landed = _pixels_differ(composer, self._composer_pixels(rect))
+        if not landed:
+            landed = self._text_visible(rect, text)
+        if not landed:
+            raise SafetyError("粘贴的内容没有进入聊天输入框，已放弃回车")
+        self._press(_VK_RETURN)
+        time.sleep(0.35)
+        if self._text_visible(rect, text):
+            self._record("text.sent", group=self.group, chars=len(text), engine="visual")
+        else:
+            self._record("text.queued", group=self.group, chars=len(text), engine="visual")
+
+    def send_image(self, path: Path) -> None:
+        if not path.is_file():
+            raise AdapterError(f"图片不存在：{path}")
+        hwnd, rect = self._activate()
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        self._assert_header(self.group)
+        self._before_send = self._snapshot(rect)
+        self._last_text = ""
+        self._click(left + int(width * 0.75), bottom - int(height * 0.11))
+        time.sleep(0.2)
+        self._clipboard_file(path)
+        self._combo(_VK_CONTROL, _VK_V)
+        time.sleep(1.2)
+        self._assert_header(self.group)
+        self._press(_VK_RETURN)
+        time.sleep(0.5)
+        self._record("image.sent", group=self.group, name=path.name, engine="visual")
+
+    # ---------- harvest images from watched groups ----------
+
+    def _chat_pane(self, rect: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        return (
+            self._list_split(rect),
+            top + int(height * 0.10),
+            right - 8,
+            bottom - int(height * 0.27),
+        )
+
+    def _list_split(self, rect: tuple[int, int, int, int]) -> int:
+        """Find the x where the conversation list ends and the chat starts.
+
+        The list width is not a fixed ratio (users can drag it), so detect the
+        divider from pixels: chat background is white, list background is grey.
+        """
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        key = (width, height)
+        cached = getattr(self, "_split_cache", None)
+        if cached and cached[0] == key:
+            return cached[1]
+        split = None
+        try:
+            import numpy as np
+
+            image = self._grab(rect).convert("RGB")
+            grey = np.asarray(image, dtype=np.int16).mean(axis=2)
+            rows, cols = grey.shape
+            band = grey[int(rows * 0.25) : int(rows * 0.75), :]
+            white = (band > 250).mean(axis=0)
+            start = max(0, int(cols * 0.28))
+            stop = min(cols - 30, int(cols * 0.70))
+            for x in range(start, stop):
+                if white[x : x + 30].min() > 0.85:
+                    split = left + x
+                    break
+        except Exception:
+            split = None
+        if split is None:
+            split = left + int(width * 0.38)
+        self._split_cache = (key, split)
+        return split
+
+    def _weixin_windows(self) -> set[int]:
+        win32gui = self._win32gui
+        user32 = ctypes.windll.user32
+        found: set[int] = set()
+
+        def visit(hwnd: int, _extra: Any) -> bool:
+            try:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                if win32gui.GetClassName(hwnd) != "Qt51514QWindowIcon":
+                    return True
+                rect = win32gui.GetWindowRect(hwnd)
+                if rect[2] - rect[0] >= 120 and rect[3] - rect[1] >= 120:
+                    found.add(hwnd)
+            except Exception:
+                pass
+            return True
+
+        win32gui.EnumWindows(visit, None)
+        return found
+
+    def _wait_new_window(self, before: set[int], timeout: float = 2.8) -> int:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            current = self._weixin_windows()
+            fresh = [hwnd for hwnd in current - before if hwnd != self._hwnd]
+            if fresh:
+                return max(
+                    fresh,
+                    key=lambda hwnd: (
+                        (win32gui_rect := self._win32gui.GetWindowRect(hwnd))[2]
+                        - win32gui_rect[0]
+                    )
+                    * (win32gui_rect[3] - win32gui_rect[1]),
+                )
+            time.sleep(0.25)
+        return 0
+
+    def _clear_clipboard(self) -> None:
+        clipboard = self._win32clipboard
+        for attempt in range(4):
+            try:
+                clipboard.OpenClipboard()
+                try:
+                    clipboard.EmptyClipboard()
+                finally:
+                    clipboard.CloseClipboard()
+                return
+            except Exception:
+                time.sleep(0.15)
+
+    def _clipboard_image(self):
+        from PIL import Image, ImageGrab
+
+        clip = ImageGrab.grabclipboard()
+        if isinstance(clip, Image.Image):
+            return clip.convert("RGBA") if clip.mode in {"RGBA", "LA", "P"} else clip.convert("RGB")
+        if isinstance(clip, list):
+            for item in clip:
+                try:
+                    path = Path(str(item))
+                    if path.is_file():
+                        with Image.open(path) as opened:
+                            return opened.convert("RGB")
+                except Exception:
+                    continue
+        return None
+
+    def _close_viewer(self, hwnd: int) -> None:
+        win32gui = self._win32gui
+        if not hwnd or not win32gui.IsWindow(hwnd):
+            return
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+            time.sleep(0.2)
+            # ESC only ever goes to the viewer; sent to the main window it
+            # hides WeChat 4.2 to the tray.
+            if ctypes.windll.user32.GetForegroundWindow() == hwnd:
+                self._press(_VK_ESCAPE)
+        except Exception:
+            pass
+        time.sleep(0.45)
+        if win32gui.IsWindow(hwnd) and ctypes.windll.user32.IsWindowVisible(hwnd):
+            ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
+            time.sleep(0.35)
+
+    def _sender_above(
+        self,
+        items: list[dict[str, Any]],
+        box: tuple[int, int, int, int],
+    ) -> str:
+        x1, y1, x2, _y2 = box
+        hits = [
+            item
+            for item in items
+            if item["score"] >= 0.45
+            and item["y2"] <= y1 + 3
+            and item["y1"] >= y1 - 30
+            and item["x2"] >= x1 - 6
+            and item["x1"] <= x2 + 6
+        ]
+        text = " ".join(str(item["text"]).strip() for item in sorted(hits, key=lambda value: value["y1"]))
+        return text.strip()[:24]
+
+    def harvest_images(
+        self, group: str, limit: int = 4, screens: int = 4
+    ) -> dict[str, Any]:
+        """Open one watched group and collect up to ``limit`` pictures.
+
+        Newest messages are often text, so walk back a few screens. Every
+        picture is clicked open in WeChat's own viewer, copied with Ctrl+C
+        and saved from the clipboard. Anything without a viewer window
+        (stickers, videos, chat-record cards) is skipped rather than guessed
+        at.
+        """
+        from PIL import ImageChops, ImageDraw, ImageStat
+
+        workdir = Path(tempfile.mkdtemp(prefix="gf-harvest-"))
+        shots: list[dict[str, Any]] = []
+        seen_hashes: set[str] = set()
+        keywords = (
+            "聊天记录",
+            "转账",
+            "红包",
+            "文件",
+            "链接",
+            "语音",
+            "视频",
+            "小程序",
+            "群公告",
+        )
+        try:
+            self.open_group(group)
+            self.prepare_chat()
+            hwnd, rect = self._activate()
+            # A crashed or interrupted run can leave an image viewer open;
+            # it covers the chat and swallows every later click.
+            for stray in self._weixin_windows() - {hwnd}:
+                self._close_viewer(stray)
+            pane = self._chat_pane(rect)
+            pane_center = (
+                pane[0] + (pane[2] - pane[0]) // 2,
+                pane[1] + (pane[3] - pane[1]) // 2,
+            )
+            previous = None
+            for screen in range(max(1, screens)):
+                if len(shots) >= limit:
+                    break
+                pane_image = self._grab(pane)
+                if previous is not None:
+                    delta = ImageStat.Stat(
+                        ImageChops.difference(
+                            pane_image.convert("L"), previous.convert("L")
+                        )
+                    ).mean[0]
+                    if delta < 0.4:
+                        self._record("harvest.top", group=group, screen=screen)
+                        break
+                previous = pane_image
+                if self.debug:
+                    pane_image.save(workdir / f"pane-{screen}.png")
+                bubbles = find_image_bubbles(pane_image)
+                items = self._ocr_items(pane_image, origin=(pane[0], pane[1]))
+                self._record(
+                    "harvest.scan", group=group, bubbles=len(bubbles), screen=screen
+                )
+
+                candidates: list[tuple[dict[str, Any], str]] = []
+                for bubble in sorted(
+                    bubbles, key=lambda value: value["y2"], reverse=True
+                ):
+                    box = (
+                        pane[0] + bubble["x1"],
+                        pane[1] + bubble["y1"],
+                        pane[0] + bubble["x2"],
+                        pane[1] + bubble["y2"],
+                    )
+                    inside = [
+                        item
+                        for item in items
+                        if item["score"] >= 0.35
+                        and box[0] <= (item["x1"] + item["x2"]) / 2 <= box[2]
+                        and box[1] <= (item["y1"] + item["y2"]) / 2 <= box[3]
+                    ]
+                    joined = " ".join(str(item["text"]) for item in inside)
+                    if any(keyword in joined for keyword in keywords):
+                        continue
+                    candidates.append((bubble, self._sender_above(items, box)))
+                    if len(candidates) >= limit * 2:
+                        break
+
+                if self.debug and candidates:
+                    marked = pane_image.copy()
+                    painter = ImageDraw.Draw(marked)
+                    for bubble, _sender in candidates:
+                        painter.rectangle(
+                            (bubble["x1"], bubble["y1"], bubble["x2"], bubble["y2"]),
+                            outline=(220, 60, 60),
+                            width=3,
+                        )
+                    marked.save(workdir / f"bubbles-{screen}.png")
+
+                for bubble, sender in candidates:
+                    if len(shots) >= limit:
+                        break
+                    self._activate()
+                    self._clear_clipboard()
+                    before = self._weixin_windows()
+                    center_x = pane[0] + (bubble["x1"] + bubble["x2"]) // 2
+                    center_y = pane[1] + (bubble["y1"] + bubble["y2"]) // 2
+                    self._click(center_x, center_y)
+                    viewer = self._wait_new_window(before)
+                    if not viewer:
+                        # First click sometimes only focuses; videos and
+                        # not-yet-downloaded pictures never open a viewer.
+                        time.sleep(0.5)
+                        self._click(center_x, center_y)
+                        viewer = self._wait_new_window(before, timeout=2.5)
+                    if not viewer:
+                        self._record(
+                            "harvest.skip",
+                            group=group,
+                            reason="no-viewer",
+                            sender=sender,
+                        )
+                        continue
+                    time.sleep(0.45)
+                    self._combo(_VK_CONTROL, _VK_C)
+                    time.sleep(0.55)
+                    image = self._clipboard_image()
+                    self._close_viewer(viewer)
+                    if image is None:
+                        self._record(
+                            "harvest.skip",
+                            group=group,
+                            reason="no-clipboard-image",
+                            sender=sender,
+                        )
+                        continue
+
+                    buffer = io.BytesIO()
+                    image.save(buffer, format="PNG")
+                    data = buffer.getvalue()
+                    digest = hashlib.sha256(data).hexdigest()
+                    if digest in seen_hashes:
+                        continue
+                    seen_hashes.add(digest)
+                    target = workdir / f"{len(shots):02d}.png"
+                    target.write_bytes(data)
+                    shots.append(
+                        {
+                            "path": str(target),
+                            "sha256": digest,
+                            "width": image.width,
+                            "height": image.height,
+                            "sender": sender,
+                        }
+                    )
+                    self._record(
+                        "harvest.got",
+                        group=group,
+                        sender=sender,
+                        width=image.width,
+                        height=image.height,
+                    )
+
+                if len(shots) < limit and screen + 1 < screens:
+                    self._wheel(pane_center[0], pane_center[1], -5)
+                    time.sleep(0.9)
+            return {"workdir": str(workdir), "shots": shots}
+        except Exception:
+            shutil.rmtree(str(workdir), ignore_errors=True)
+            raise
+
+    # ---------- multi-select + merged forward ----------
+
+    def _screen_items(self) -> list[dict[str, Any]]:
+        from PIL import ImageGrab
+
+        return self._ocr_items(ImageGrab.grab(), origin=(0, 0))
+
+    @staticmethod
+    def _word_hit(item: dict[str, Any], words: tuple[str, ...]) -> bool:
+        text = _normalize(item["text"])
+        return any(word in text for word in words)
+
+    def _find_word_item(
+        self,
+        words: tuple[str, ...],
+        items: list[dict[str, Any]] | None = None,
+        min_score: float = 0.30,
+    ) -> dict[str, Any] | None:
+        items = self._screen_items() if items is None else items
+        hits = [
+            item
+            for item in items
+            if item["score"] >= min_score and self._word_hit(item, words)
+        ]
+        if not hits:
+            return None
+        return max(hits, key=lambda item: item["score"])
+
+    def _wait_word_item(
+        self,
+        words: tuple[str, ...],
+        timeout: float = 6.0,
+        min_score: float = 0.30,
+    ) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            items = self._screen_items()
+            last = " ".join(item["text"] for item in items)[:120]
+            hit = self._find_word_item(words, items, min_score=min_score)
+            if hit:
+                return hit
+            time.sleep(0.4)
+        raise SafetyError(f"界面上没有出现「{words[0]}」（识别到：{last or '空'}）")
+
+    def _message_bands(self, rect: tuple[int, int, int, int]) -> list[tuple[int, int]]:
+        """Find outgoing message row bands from the message area pixels."""
+        from PIL import Image
+
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        box = (
+            left + int(width * 0.38),
+            top + int(height * 0.10),
+            right - int(width * 0.06),
+            bottom - int(height * 0.26),
+        )
+        image = self._grab(box).convert("L")
+        pixels = image.load()
+        image_width, image_height = image.size
+        rows: list[bool] = []
+        for y in range(image_height):
+            dark = 0
+            for x in range(image_width):
+                if pixels[x, y] < 242:
+                    dark += 1
+            rows.append(dark / max(1, image_width) > 0.02)
+        bands: list[tuple[int, int]] = []
+        start: int | None = None
+        gap = 0
+        for y, active in enumerate(rows):
+            if active:
+                if start is None:
+                    start = y
+                gap = 0
+            elif start is not None:
+                gap += 1
+                if gap >= 10:
+                    if y - gap - start >= 8:
+                        bands.append((box[1] + start, box[1] + y - gap))
+                    start = None
+                    gap = 0
+        if start is not None and image_height - start >= 8:
+            bands.append((box[1] + start, box[1] + image_height))
+        return bands
+
+    def _window_items(self) -> tuple[tuple[int, int, int, int], list[dict[str, Any]]]:
+        """OCR the screen but keep only what lies inside the WeChat window.
+
+        Without this filter, words like 搜索 match the Windows taskbar search
+        box and clicks land outside WeChat.
+        """
+        hwnd, rect = self._activate()
+        left, top, right, bottom = rect
+        items = [
+            item
+            for item in self._screen_items()
+            if left - 8 <= item["x1"]
+            and item["x2"] <= right + 8
+            and top - 8 <= item["y1"]
+            and item["y2"] <= bottom + 8
+        ]
+        return rect, items
+
+    def _wait_window_word(
+        self,
+        words: tuple[str, ...],
+        timeout: float = 6.0,
+        min_score: float = 0.30,
+        predicate=None,
+    ) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            rect, items = self._window_items()
+            last = " ".join(item["text"] for item in items)[:120]
+            hits = [
+                item
+                for item in items
+                if item["score"] >= min_score
+                and self._word_hit(item, words)
+                and (predicate is None or predicate(item, rect))
+            ]
+            if hits:
+                return max(hits, key=lambda item: item["score"])
+            time.sleep(0.4)
+        raise SafetyError(f"界面上没有出现「{words[0]}」（识别到：{last or '空'}）")
+
+    def _scroll_to_bottom(self, rect: tuple[int, int, int, int]) -> None:
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        x = left + int(width * 0.62)
+        y = top + int(height * 0.45)
+        box = (left + 10, top + int(height * 0.10), right - 10, bottom - int(height * 0.30))
+        previous: bytes | None = None
+        for _ in range(8):
+            self._wheel(x, y, 20)
+            time.sleep(0.55)
+            shot = self._grab(box).convert("L").resize((96, 72))
+            current = shot.tobytes()
+            if previous is not None and current == previous:
+                break
+            previous = current
+        time.sleep(0.5)
+
+    def _message_rows(self, rect: tuple[int, int, int, int]) -> list[dict[str, Any]]:
+        """Split the visible message area into rows and ignore timestamps."""
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        bands = [band for band in self._message_bands(rect) if band[1] - band[0] >= 8]
+        items = self._screen_items()
+        rows: list[dict[str, Any]] = []
+        for y1, y2 in bands:
+            inside = [
+                item
+                for item in items
+                if item["score"] >= 0.35
+                and y1 - 4 <= (item["y1"] + item["y2"]) / 2 <= y2 + 4
+                and item["x1"] >= left + width * 0.36
+                and item["x2"] <= right + 4
+            ]
+            compact = [_normalize(item["text"]) for item in inside if _normalize(item["text"])]
+            right_aligned = [item for item in inside if item["x2"] >= left + width * 0.62]
+            band_height = y2 - y1
+            kind = self._row_kind(compact, bool(right_aligned), band_height)
+            rows.append({"y1": y1, "y2": y2, "kind": kind, "text": " ".join(compact)[:60]})
+        return rows
+
+    @staticmethod
+    def _row_kind(compact: list[str], right_aligned: bool, band_height: int) -> str:
+        """Classify one pixel band as a message row or a divider.
+
+        A centered timestamp also sits in the right half of the panel, so the
+        right-aligned heuristic alone turns "13:09" into a message. Anchoring
+        the merge right-click on that empty row makes WeChat open the wrong
+        menu, so timestamps must always be dividers.
+        """
+        is_time = bool(compact) and all(
+            _TIME_LIKE.match(text) or text in {"查看更多消息", "以下为新消息"} for text in compact
+        )
+        if is_time and band_height <= 30:
+            return "divider"
+        if right_aligned or band_height >= 40 or not compact:
+            return "message"
+        return "divider"
+
+    def _enter_multiselect(self, rect: tuple[int, int, int, int], anchor: dict[str, Any]) -> None:
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        anchor_y = int((anchor["y1"] + anchor["y2"]) / 2)
+        anchor_x = right - int(width * 0.11)
+        self._right_click(anchor_x, anchor_y)
+        item = self._wait_window_word(("多选",), timeout=5.0)
+        self._click_item(item)
+        self._record("merge.multiselect", menu=item["text"], x=anchor_x, y=anchor_y)
+        time.sleep(0.9)
+
+    def _select_recent_messages(
+        self, rect: tuple[int, int, int, int], count: int, rows: list[dict[str, Any]]
+    ) -> int:
+        left, top, right, bottom = rect
+        width = right - left
+        messages = [row for row in rows if row["kind"] == "message"]
+        if len(messages) < count:
+            raise SafetyError(f"消息区只识别到 {len(messages)} 条消息，少于要合并的 {count} 条")
+        # In multi-select mode every row grows a round checkbox on the left
+        # edge of the message panel. The right-clicked row is already ticked,
+        # so only the rows above it need a click.
+        circle_x = left + int(round(width * 0.405))
+        selected = 1
+        for row in reversed(messages[-count:-1]):
+            self._click(circle_x, int((row["y1"] + row["y2"]) / 2))
+            selected += 1
+            time.sleep(0.45)
+        self._record("merge.selected", count=selected, message_rows=len(messages), circle_x=circle_x)
+        return selected
+
+    def _forward_dialog_target(self, target: str) -> None:
+        """Pick the target row in the forward dialog and confirm it."""
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            rect, items = self._window_items()
+            if any("发送给" in _normalize(item["text"]) for item in items if item["score"] >= 0.40):
+                break
+            time.sleep(0.4)
+        else:
+            raise SafetyError("合并转发对话框没有出现")
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+
+        def in_row_list(item: dict[str, Any]) -> bool:
+            cx = (item["x1"] + item["x2"]) / 2
+            cy = (item["y1"] + item["y2"]) / 2
+            return (
+                left + width * 0.03 <= cx <= left + width * 0.46
+                and top + height * 0.14 <= cy <= bottom - height * 0.10
+            )
+
+        chosen: dict[str, Any] | None = None
+        deadline = time.monotonic() + 8.0
+        searched = False
+        while time.monotonic() < deadline:
+            rect, items = self._window_items()
+            candidates = [
+                item
+                for item in items
+                if item["score"] >= 0.40
+                and "发送给" not in item["text"]
+                and _matches(item["text"], target)
+                and in_row_list(item)
+            ]
+            if candidates:
+                chosen = max(candidates, key=lambda item: (item["score"], -item["y1"]))
+                break
+            if not searched and time.monotonic() > deadline - 5.0:
+                # Fallback: the group is not in 最近聊天, so use the dialog's
+                # own search box (never the Windows taskbar one).
+                boxes = [
+                    item
+                    for item in items
+                    if item["score"] >= 0.30
+                    and self._word_hit(item, ("搜索", "查找"))
+                    and (item["y1"] + item["y2"]) / 2 < top + height * 0.20
+                ]
+                if boxes:
+                    box = min(boxes, key=lambda item: item["y1"])
+                    main_composer = self._composer_pixels(rect)
+                    self._click_item(box)
+                    time.sleep(0.4)
+                    self._combo(_VK_CONTROL, _VK_A)
+                    time.sleep(0.15)
+                    self._clipboard_text(target)
+                    self._combo(_VK_CONTROL, _VK_V)
+                    self._record("merge.target_search", target=target, box=box["text"])
+                    time.sleep(1.4)
+                    if _pixels_differ(main_composer, self._composer_pixels(rect)):
+                        self._clear_composer(rect)
+                        raise SafetyError(
+                            "转发对话框的搜索框没有拿到焦点，名字被粘进了聊天输入框；已清空草稿，没有发送"
+                        )
+                    searched = True
+                    deadline = max(deadline, time.monotonic() + 5.0)
+            time.sleep(0.4)
+        if not chosen:
+            raise SafetyError(f"转发列表里没有找到「{target}」")
+        row_y = int((chosen["y1"] + chosen["y2"]) / 2)
+        radio_x = int(chosen["x1"]) - 52
+        self._click(radio_x, row_y)
+        self._record("merge.target_picked", target=target, matched=chosen["text"], x=radio_x, y=row_y)
+        time.sleep(0.9)
+
+        rect, items = self._window_items()
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        confirmed = [
+            item
+            for item in items
+            if _matches(item["text"], target)
+            and (item["x1"] + item["x2"]) / 2 > left + width * 0.50
+            and (item["y1"] + item["y2"]) / 2 < bottom - height * 0.20
+        ]
+        self._record("merge.target_confirmed", target=target, confirmed=bool(confirmed))
+        if not confirmed:
+            raise SafetyError(f"转发对话框没有确认「{target}」")
+
+    def merge_forward(self, target: str, count: int) -> None:
+        """Select the last ``count`` staged messages and merge-forward them to ``target``."""
+        hwnd, rect = self._activate()
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        self._scroll_to_bottom(rect)
+        time.sleep(0.6)
+        rows = self._message_rows(rect)
+        messages = [row for row in rows if row["kind"] == "message"]
+        if len(messages) < count:
+            raise SafetyError(f"消息区只识别到 {len(messages)} 条消息，少于要合并的 {count} 条")
+        self._record("merge.anchor", via="row", y=messages[-1]["y1"], text=messages[-1]["text"])
+        self._enter_multiselect(rect, messages[-1])
+        bar = self._wait_window_word(("合并转发",), timeout=6.0, min_score=0.25)
+        rows = self._message_rows(rect)
+        selected = self._select_recent_messages(rect, count, rows)
+        self._click_item(bar)
+        self._record("merge.action", count=selected)
+        time.sleep(1.3)
+        self._forward_dialog_target(target)
+        # The chat input also has a grey 发送 button behind the modal, so the
+        # real one is the 发送 that shares a row with 取消.
+        deadline = time.monotonic() + 6.0
+        send: dict[str, Any] | None = None
+        while time.monotonic() < deadline:
+            rect_now, items = self._window_items()
+            cancel_rows = [
+                (item["y1"] + item["y2"]) / 2
+                for item in items
+                if item["score"] >= 0.35 and "取消" in _normalize(item["text"])
+            ]
+            candidates = []
+            for item in items:
+                text = _normalize(item["text"])
+                if item["score"] < 0.35 or "发送" not in text or text == "发送给":
+                    continue
+                cy = (item["y1"] + item["y2"]) / 2
+                if cy < rect_now[1] + (rect_now[3] - rect_now[1]) * 0.75:
+                    continue
+                if any(abs(cy - cancel_y) <= 16 for cancel_y in cancel_rows):
+                    candidates.append(item)
+            if candidates:
+                send = max(candidates, key=lambda item: item["score"])
+                break
+            time.sleep(0.4)
+        if not send:
+            raise SafetyError("转发对话框里没有找到「发送」按钮")
+        self._click_item(send)
+        self._record("merge.sent", target=target, count=selected, button=send["text"])
+        time.sleep(1.2)
+
+    def verify_merged_forward(self, target: str) -> bool | None:
+        self.open_group(target)
+        time.sleep(0.9)
+        hwnd, rect = self._activate()
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        box = (
+            left + int(width * 0.36),
+            top + int(height * 0.10),
+            right - 10,
+            bottom - int(height * 0.26),
+        )
+        items = self._ocr_items(self._grab(box), origin=(box[0], box[1]))
+        joined = " ".join(_normalize(item["text"]) for item in items)
+        if "聊天记录" in joined:
+            self._record("merge.verified", target=target)
+            return True
+        self._record("merge.unverified", target=target)
+        return None
+
+    def _group_candidates(
+        self, items: list[dict[str, Any]], rect: tuple[int, int, int, int]
+    ) -> list[dict[str, Any]]:
+        """Rows whose preview looks like a group message (sender: text)."""
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        list_left = left + int(width * 0.13)
+        list_right = left + int(width * 0.36)
+        min_y = top + int(height * 0.11)
+        max_y = bottom - 12
+        candidates: list[dict[str, Any]] = []
+        for item in sorted(items, key=lambda value: (value["y1"], value["x1"])):
+            text = str(item["text"]).strip()
+            if item["score"] < 0.35 or not text:
+                continue
+            if item["x1"] < list_left or item["x1"] > list_right:
+                continue
+            if item["y1"] < min_y or item["y2"] > max_y:
+                continue
+            compact = _normalize(text)
+            if (
+                not compact
+                or "搜索" in compact
+                or _TIME_LIKE.match(compact)
+                or _TRAILING_WHEN.fullmatch(compact)
+            ):
+                continue
+            if _GROUP_PREVIEW.search(text):
+                candidates.append(item)
+        return candidates
+
+    def list_groups(self) -> list[str]:
+        """Discover groups from the chat list without guessing from avatars.
+
+        WeChat 4.2 only puts groups explicitly saved to contacts under
+        通讯录/群聊. Unsaved groups still appear in 聊天, so scan the visible
+        session rows for group-like previews ("sender: message"), open each
+        candidate, and confirm the chat title ends in "(member count)".
+        """
+        hwnd, rect = self._activate()
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+
+        # Switch to the chat page and remember where the person left off.
+        self._click(left + int(width * 0.043), top + int(height * 0.177))
+        time.sleep(0.8)
+        self._wheel(left + int(width * 0.20), top + int(height * 0.45), -20)
+        time.sleep(0.8)
+
+        groups: list[str] = []
+        seen_previews: set[str] = set()
+        empty_pages = 0
+        for page in range(2):
+            image = self._grab(rect)
+            items = self._ocr_items(image, origin=(left, top))
+            candidates = self._group_candidates(items, rect)
+            new_candidates = 0
+            for item in candidates:
+                key = _normalize(str(item["text"]))
+                if not key or key in seen_previews:
+                    continue
+                seen_previews.add(key)
+                new_candidates += 1
+                center_x = int((item["x1"] + item["x2"]) / 2)
+                center_y = int((item["y1"] + item["y2"]) / 2)
+                self._click(center_x, center_y)
+                time.sleep(0.8 + random.random() * 0.2)
+                header = self._chat_header_text(rect)
+                name = self._group_name_from_header(header)
+                if name:
+                    if name not in groups:
+                        groups.append(name)
+                    self._record("groups.found", name=name, header=header)
+                elif header:
+                    self._record("groups.rejected", header=header)
+                if len(groups) >= 24:
+                    break
+            self._record("groups.scan", page=page + 1, candidates=new_candidates, found=len(groups))
+            if len(groups) >= 24:
+                break
+            empty_pages = 0 if new_candidates else empty_pages + 1
+            if empty_pages >= 1:
+                break
+            self._wheel(left + int(width * 0.20), top + int(height * 0.45), 3)
+            time.sleep(0.75)
+
+        self._wheel(left + int(width * 0.20), top + int(height * 0.45), -20)
+        self._record(
+            "groups.synced",
+            count=len(groups),
+            names=groups,
+            hwnd=hwnd,
+        )
+        return groups
+
+    def capabilities(self) -> dict[str, Any]:
+        return {
+            "text": True,
+            "images": True,
+            "harvest": True,
+            "typing": bool(self.typing),
+            "group_verification": True,
+            "group_sync": "visual-scan",
+            "humanized": True,
+            "delivery_check": True,
+            "engine": "visual-uia-free",
+            "wechat": "4.2.x",
+        }
+
+    def actions(self) -> list[dict[str, Any]]:
+        return list(self._actions)
+
+    def close(self) -> None:
+        self._ocr_engine = None
+        self._before_send = None
