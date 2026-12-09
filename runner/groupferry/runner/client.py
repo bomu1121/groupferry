@@ -171,12 +171,14 @@ class RunnerClient:
         names: list[str],
         agent_id: str,
         error: str = "",
+        avatars: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
             "/api/runner/groups/report",
             json={
                 "names": names,
+                "avatars": avatars or [],
                 "agent_id": agent_id,
                 "error": error,
             },

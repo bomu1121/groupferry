@@ -184,6 +184,7 @@ class VisualAdapter:
         self._login_launch_until = 0.0
         self._login_refresh_at = 0.0
         self._login_restore_at = 0.0
+        self._group_avatars: dict[str, tuple[str, str]] = {}
         self._login_process_checked_at = 0.0
         self._login_process_running = False
 
@@ -2267,6 +2268,72 @@ class VisualAdapter:
                 candidates.append(item)
         return candidates
 
+    def _chat_header_avatar_box(
+        self, rect: tuple[int, int, int, int]
+    ) -> tuple[int, int, int, int]:
+        """Return the crop around the group avatar in the chat header.
+
+        WeChat 4.2 draws a 36-40px rounded avatar immediately left of the
+        chat title. The header sits below the 32px window title bar, so a
+        fixed band anchored to the conversation split is stable across DPI as
+        long as it is scaled. The caller still validates the pixels.
+        """
+        _left, top, _right, _bottom = rect
+        split = self._list_split(rect)
+        scale = self._ui_scale()
+        return (
+            split + int(14 * scale),
+            top + int(34 * scale),
+            split + int(58 * scale),
+            top + int(78 * scale),
+        )
+
+    @staticmethod
+    def _avatar_like(image) -> bool:
+        """Reject blank headers, separators and text-only crops."""
+        try:
+            from PIL import ImageStat
+
+            if image.width < 24 or image.height < 24:
+                return False
+            grey = image.convert("L")
+            stats = ImageStat.Stat(grey)
+            mean = stats.mean[0]
+            deviation = stats.stddev[0]
+            return 4.0 <= deviation <= 90.0 and 8.0 <= mean <= 250.0
+        except Exception:
+            return False
+
+    @staticmethod
+    def _encode_group_avatar(image) -> tuple[str, str]:
+        from PIL import Image
+
+        square = image.convert("RGB").resize((72, 72), Image.Resampling.LANCZOS)
+        buffer = io.BytesIO()
+        square.save(buffer, format="PNG", optimize=True)
+        raw = buffer.getvalue()
+        digest = hashlib.sha256(raw).hexdigest()
+        return base64.b64encode(raw).decode("ascii"), digest
+
+    def _capture_group_avatar(
+        self, rect: tuple[int, int, int, int]
+    ) -> tuple[str, str] | None:
+        try:
+            image = self._grab(self._chat_header_avatar_box(rect))
+        except Exception:
+            return None
+        if not self._avatar_like(image):
+            self._record("avatar.skipped")
+            return None
+        return self._encode_group_avatar(image)
+
+    def group_avatars(self) -> list[dict[str, str]]:
+        """Return avatars captured during the most recent list_groups call."""
+        return [
+            {"name": name, "image_base64": image, "image_hash": digest}
+            for name, (image, digest) in self._group_avatars.items()
+        ]
+
     def list_groups(self) -> list[str]:
         """Discover groups from the chat list without guessing from avatars.
 
@@ -2290,6 +2357,7 @@ class VisualAdapter:
 
         groups: list[str] = []
         seen_previews: set[str] = set()
+        self._group_avatars = {}
         empty_pages = 0
         for page in range(2):
             image = self._grab(rect)
@@ -2311,6 +2379,9 @@ class VisualAdapter:
                 if name:
                     if name not in groups:
                         groups.append(name)
+                        avatar = self._capture_group_avatar(rect)
+                        if avatar is not None:
+                            self._group_avatars[name] = avatar
                     self._record("groups.found", name=name, header=header)
                 elif header:
                     self._record("groups.rejected", header=header)

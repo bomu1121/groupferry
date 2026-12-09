@@ -322,9 +322,16 @@ class Runner:
                 log(f"群同步失败结果回传失败：{report_error}")
             return
         self.groups = list(names)
-        log(f"群同步完成，共 {len(self.groups)} 个群")
+        avatars = []
+        if hasattr(self.adapter, "group_avatars"):
+            try:
+                avatars = self.adapter.group_avatars()
+            except Exception as exc:
+                log(f"群头像读取失败，只同步群名：{exc}")
+                avatars = []
+        log(f"群同步完成，共 {len(self.groups)} 个群，{len(avatars)} 个头像")
         try:
-            self.client.groups_report(self.groups, self.agent_id)
+            self.client.groups_report(self.groups, self.agent_id, avatars=avatars)
         except RunnerClientError as exc:
             log(f"群同步结果回传失败：{exc}")
             return
