@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Stop cutting a group scan at two pages / 24 groups. The runner now pages until two consecutive pages add nothing, up to 120 groups, 14 pages or a 150-second budget, whichever comes first. The budget sits under the host's 3-minute sync timeout so a long list still reports what it found instead of failing with nothing. Rows that share an identical preview are logged as `groups.duplicate_preview` instead of being silently collapsed, and the panel fetches avatars in batches of 40 so a 120-group library does not turn into one large response.
+
+Verified: runner unittest 31/31 (7 new scan-budget cases); plugin `npm run verify` passes (typecheck, 6 sync-routing + 7 avatar-batching cases, SDK check, build); host `cargo check --lib --no-default-features` passes. The new paging was not exercised against a real WeChat list with more than a handful of groups.
+
 - Capture group avatars during a live group scan: the runner crops the opened chat header, the host resolves the group name to its id and stores a 96×96 JPEG under `avatars/`, and the panel hydrates them in one batch with a version cache so the send and group lists show real avatars. Blank or tiny crops are skipped without failing the group sync.
 
 Verified: runner unittest 24/24 (6 new avatar cases); host `cargo check --lib --no-default-features` and `group_avatar_is_stored_and_served_by_id` pass; plugin `npm run verify` passes. Cropping was validated with synthetic images only; a real WeChat header still needs a desktop check.
