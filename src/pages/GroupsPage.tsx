@@ -1,14 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  CheckCircle2,
   CircleAlert,
   Copy,
   KeyRound,
   Link2,
   LogIn,
-  Plus,
   QrCode,
-  Radio,
   RefreshCw,
   ShieldCheck,
   Smartphone,
@@ -41,11 +38,10 @@ export function GroupsPage({
   const [loginBusy, setLoginBusy] = useState(false);
   const [relayUrl, setRelayUrl] = useState("");
   const [relayBusy, setRelayBusy] = useState(false);
+  const [relayOpen, setRelayOpen] = useState(false);
+  const relayRef = useRef<HTMLDetailsElement | null>(null);
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [newGroup, setNewGroup] = useState("");
-  const [newNote, setNewNote] = useState("");
-  const [adding, setAdding] = useState(false);
   const [sync, setSync] = useState<WeChatLocalStatus | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
 
@@ -167,24 +163,6 @@ export function GroupsPage({
     }
   };
 
-  const addGroup = async () => {
-    const name = newGroup.trim();
-    if (!name) return;
-    setAdding(true);
-    try {
-      const group = await api.createGroup({ name, note: newNote.trim(), enabled: true });
-      setGroups((items) => [...items, group]);
-      setNewGroup("");
-      setNewNote("");
-      await refreshDashboard();
-      notify("群已添加", "success");
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "添加失败", "error");
-    } finally {
-      setAdding(false);
-    }
-  };
-
   const startSync = async () => {
     setSyncBusy(true);
     try {
@@ -222,7 +200,7 @@ export function GroupsPage({
       } else if (remoteOnline && runner?.relay?.agent_login !== true) {
         notify("远端执行端没有登录截图能力；请更新执行端后重新启动", "error");
       } else {
-        notify("先配置远程中继，或在本机启动一个真实执行端", "error");
+        notify("远端执行端未连接；先在「远程连接」生成配对，再在微信所在电脑启动执行端", "error");
       }
       return;
     }
@@ -280,6 +258,14 @@ export function GroupsPage({
     }
   };
 
+  const recreatePairing = async () => {
+    if (relayReady && !relayExpired) {
+      const ok = window.confirm("重新生成配对会让当前房间和配对码失效，远端执行端要用新命令重启。继续？");
+      if (!ok) return;
+    }
+    await createPairing();
+  };
+
   const copyRelayCommand = async () => {
     const command = runner?.relay?.remote_command;
     if (!command) return;
@@ -308,6 +294,14 @@ export function GroupsPage({
   const relayConnected = !!runner?.relay?.connected;
   const relayAgentOnline = !!runner?.relay?.agent_online;
   const relayReady = !!(runner?.relay?.enabled && runner.relay.room);
+  const relayExpiresAt = runner?.relay?.expires_at ? new Date(runner.relay.expires_at) : null;
+  const relayExpired =
+    relayReady && !!relayExpiresAt && (runner?.relay?.expires_in_seconds ?? 0) <= 0;
+  const relayNeedsAttention = relayReady && (!relayAgentOnline || relayExpired);
+  const openRelay = () => {
+    setRelayOpen(true);
+    if (relayRef.current) relayRef.current.open = true;
+  };
   const relayAgentCanCapture =
     relayAgentOnline &&
     runner?.relay?.agent_mode === "live" &&
@@ -321,33 +315,28 @@ export function GroupsPage({
     ? relayAgentCanCapture
     : (runner?.online_live_agents ?? 0) > 0;
   const enabledCount = groups.filter((group) => group.enabled).length;
+  const latestGroupSeen = groups.reduce(
+    (latest, group) => (group.last_seen_at && group.last_seen_at > latest ? group.last_seen_at : latest),
+    ""
+  );
+  const lastSyncedAt = sync?.last_sync || latestGroupSeen;
   const loginActive = !!login?.active;
   const loginImageVisible = !!login?.has_image && login.status !== "scanned";
-  const loginStep = !login?.status || login.status === "idle" || login.status === "cancelled"
-    ? 1
-    : login.status === "waiting_agent" || login.status === "starting_wechat"
-      ? 1
-      : login.status === "qr_ready" || login.status === "scanned"
-        ? 2
-        : login.status === "logged_in"
-          ? 3
-          : 1;
   const loginStatusText: Record<string, string> = {
-    idle: "还没有请求登录。发起后，执行端会自己找到微信登录窗并回传二维码。",
-    waiting_agent: "请求已登记，等待执行端轮询接收。",
-    starting_wechat: "执行端正在启动微信登录窗口。",
-    qr_ready: "二维码已就绪，请用手机微信扫描。",
-    scanned: "已扫码，请在手机上确认登录。",
-    logged_in: "微信已登录，执行端可以继续领任务。",
-    expired: "二维码已失效，请重新获取。",
-    failed: "抓取二维码失败，请检查执行端日志和桌面会话。",
-    cancelled: "登录请求已取消。"
+    idle: "还没有请求登录。",
+    waiting_agent: "等待执行端接收。",
+    starting_wechat: "正在启动微信登录窗口。",
+    qr_ready: "请用手机微信扫码。",
+    scanned: "已扫码，请在手机上确认。",
+    logged_in: "微信已登录。",
+    expired: "二维码已失效。",
+    failed: "抓取二维码失败，请检查执行端。",
+    cancelled: "登录已取消。"
   };
-  const lastSeenAt = groups.reduce<string | null>((latest, group) => {
-    if (!group.last_seen_at) return latest;
-    if (!latest) return group.last_seen_at;
-    return new Date(group.last_seen_at) > new Date(latest) ? group.last_seen_at : latest;
-  }, null);
+
+  useEffect(() => {
+    if (relayNeedsAttention) setRelayOpen(true);
+  }, [relayNeedsAttention]);
 
   return (
     <>
@@ -368,52 +357,34 @@ export function GroupsPage({
               {!dashboard
                 ? "正在读取控制台状态。"
                 : liveAgents > 0
-                  ? `${liveAgents} 个执行端在线，可以操作微信。`
-                  : "微信执行端离线。发送会先排队。"}
+                  ? `${liveAgents} 个执行端在线`
+                  : "执行端离线，发送会排队"}
             </p>
           </div>
-
-          <dl className="meta-list">
-            <div><dt>真实发送</dt><dd>{dashboard?.allow_live_send ? "已开启" : "未开启"}</dd></div>
-            <div><dt>群列表</dt><dd>{groups.length} 个</dd></div>
-            <div><dt>已启用</dt><dd>{enabledCount} 个</dd></div>
-            <div>
-              <dt>群资料</dt>
-              <dd className={cn(sync?.state === "done" ? "tone-green" : "tone-amber")}>
-                {sync?.running
-                  ? "同步中"
-                  : sync?.state === "error"
-                    ? "同步失败"
-                    : (sync?.group_count ?? 0) > 0
-                      ? `${sync?.group_count} 个`
-                      : "待同步"}
-              </dd>
-            </div>
-            <div><dt>最近看到</dt><dd>{lastSeenAt ? relativeTime(lastSeenAt) : "等待执行端"}</dd></div>
-          </dl>
 
           <div className="runner-card">
             <div className="runner-card-head">
               <strong>微信执行端</strong>
               <span className={cn("status-dot", runnerOnline ? "tone-green" : "tone-amber")} />
             </div>
-            <div className="runner-row"><span>本机回环</span><code>{runner?.url ?? "读取中…"}</code></div>
-            <div className="runner-row"><span>在线真实端</span><strong>{runner?.online_live_agents ?? 0}</strong></div>
+            <div className="runner-row"><span>在线</span><strong>{runner?.online_live_agents ?? 0}</strong></div>
             <div className="runner-row">
-              <span>中继</span>
-              <strong className={relayConnected ? "tone-green" : "tone-amber"}>
-                {relayConnected ? "已连接" : "未连接"}
+              <span>远端</span>
+              <strong className={cn(
+                relayAgentOnline && !relayExpired ? "tone-green" : "tone-amber",
+                relayExpired && "tone-red"
+              )}>
+                {relayExpired
+                  ? "配对已过期"
+                  : relayAgentOnline
+                    ? "在线"
+                    : relayConnected
+                      ? "等待上线"
+                      : relayReady
+                        ? "未上线"
+                        : "未配对"}
               </strong>
             </div>
-            <div className="runner-row">
-              <span>远端执行端</span>
-              <strong className={relayAgentOnline ? "tone-green" : "tone-amber"}>
-                {relayAgentOnline ? "在线" : relayReady ? "等待上线" : "未配对"}
-              </strong>
-            </div>
-            {runner?.relay?.agent_name ? (
-              <div className="runner-row"><span>远端机器</span><code>{runner.relay.agent_name}</code></div>
-            ) : null}
             <div className="runner-live">
               <span>真实发送总开关</span>
               <Toggle
@@ -423,30 +394,17 @@ export function GroupsPage({
                 label="真实发送总开关"
               />
             </div>
-            <pre className="runner-command">{runner?.command ?? "等待宿主返回启动命令"}</pre>
-            <p className="runner-setup">
-              首次使用先在本插件仓库运行 <code>{runner?.setup_command ?? ".\\scripts\\install-runner.ps1 -Live"}</code>。
-            </p>
-            <div className="runner-actions">
-              <Button onClick={() => void copySetupCommand()} disabled={!runner?.setup_command}>
-                <Copy size={14} /> 安装命令
-              </Button>
-              <Button onClick={() => void copyCommand()} disabled={!runner?.command}>
-                <Copy size={14} /> {copied ? "已复制" : "本机命令"}
-              </Button>
-            </div>
-            <Button className="wide-button" onClick={() => void regenerateToken()} disabled={runnerBusy}>
-              <KeyRound size={14} /> 换本机令牌
-            </Button>
 
-            <div className="runner-relay">
-              <div className="runner-relay-head">
+            <details
+              ref={relayRef}
+              className="runner-relay"
+              open={relayOpen}
+              onToggle={(event) => setRelayOpen(event.currentTarget.open)}
+            >
+              <summary>
                 <span><Link2 size={12} /> 远程连接</span>
-                <span className={cn("status-dot", relayAgentOnline ? "tone-green" : relayConnected ? "tone-amber" : "tone-amber")} />
-              </div>
-              <p className="runner-setup">
-                1. 填同步服务器地址；2. 生成配对；3. 在微信所在的电脑运行远程命令。远端只主动出站，不需要公网端口。
-              </p>
+                <span className={cn("status-dot", relayAgentOnline && !relayExpired ? "tone-green" : "tone-amber")} />
+              </summary>
               <input
                 value={relayUrl}
                 onChange={(event) => setRelayUrl(event.target.value)}
@@ -469,9 +427,9 @@ export function GroupsPage({
                   </div>
                   <div className="pairing-row">
                     <span>
-                      有效至{" "}
-                      {runner.relay.expires_at
-                        ? new Date(runner.relay.expires_at).toLocaleString("zh-CN", {
+                      {relayExpired ? "已过期于 " : "有效至 "}
+                      {relayExpiresAt
+                        ? relayExpiresAt.toLocaleString("zh-CN", {
                             month: "2-digit",
                             day: "2-digit",
                             hour: "2-digit",
@@ -479,25 +437,42 @@ export function GroupsPage({
                           })
                         : "服务端未返回"}
                     </span>
-                    <span>房间过期后重新生成配对</span>
+                    <span className={cn(relayExpired ? "tone-red" : relayAgentOnline ? "tone-green" : "tone-amber")}>
+                      {relayAgentOnline
+                        ? `远端在线${runner.relay.agent_name ? ` · ${runner.relay.agent_name}` : ""}`
+                        : runner.relay.agent_last_seen_at
+                          ? `最后心跳 ${relativeTime(runner.relay.agent_last_seen_at)}`
+                          : "远端从未上线"}
+                    </span>
                   </div>
+                  {relayExpired ? (
+                    <p className="runner-error">配对已过期，远端执行端不会再连上；请生成新配对，并在微信所在电脑重启执行端。</p>
+                  ) : null}
                   <pre className="runner-command">{runner.relay.remote_command}</pre>
                   <Button className="wide-button" onClick={() => void copyRelayCommand()}>
                     <Copy size={13} /> 复制远程命令
                   </Button>
                   {runner.relay.last_error ? <p className="runner-error">{runner.relay.last_error}</p> : null}
                 </>
-              ) : (
-                <p className="runner-setup">
-                  还没有配对。填同步服务器地址后点「生成配对」，再把远程命令带到微信所在的电脑。
-                </p>
-              )}
-            </div>
-          </div>
+              ) : null}
+            </details>
 
-          <p className="side-hint">
-            群名通过执行端扫描微信会话同步：本机以 live 模式启动的执行端在线，或配置已配对的远端中继。执行端离线时仍可手动添加群。真实发送要同时满足：面板总开关、执行端 --confirm-live。
-          </p>
+            <details className="runner-details">
+              <summary>本机调试（可选）</summary>
+              <pre className="runner-command">{runner?.command ?? "等待宿主返回启动命令"}</pre>
+              <div className="runner-actions">
+                <Button onClick={() => void copyCommand()} disabled={!runner?.command}>
+                  <Copy size={14} /> {copied ? "已复制" : "复制命令"}
+                </Button>
+                <Button onClick={() => void copySetupCommand()} disabled={!runner?.setup_command}>
+                  <Copy size={14} /> 安装命令
+                </Button>
+              </div>
+              <Button className="wide-button" onClick={() => void regenerateToken()} disabled={runnerBusy}>
+                <KeyRound size={14} /> 换本机令牌
+              </Button>
+            </details>
+          </div>
         </div>
 
         <div className="side-foot">
@@ -515,16 +490,34 @@ export function GroupsPage({
           <div className="shell-view">
             <div className="view-scroll">
           <header className="view-head">
-            <div>
-              <h1>群</h1>
-              <p>启用的群会出现在转发页。真实发送时，执行端还会再核对一次群名。</p>
-            </div>
+            <div><h1>群</h1></div>
             <div className="view-actions">
               <span className="quiet-count">{enabledCount} / {groups.length} 已启用</span>
             </div>
           </header>
 
           <div className="view-body groups-body">
+            {relayNeedsAttention ? (
+              <section className={cn("runner-alert", relayExpired && "is-error")} aria-live="polite">
+                <CircleAlert size={16} />
+                <div>
+                  <strong>{relayExpired ? "远端配对已过期" : "远端执行端未连接"}</strong>
+                  <p>
+                    {relayExpired
+                      ? `房间 ${runner?.relay.room ?? ""} 已在 ${relayExpiresAt?.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) ?? "此前"} 过期。生成新配对后，在微信所在电脑重启执行端即可恢复。`
+                      : runner?.relay?.agent_last_seen_at
+                        ? `远端最后心跳在 ${relativeTime(runner.relay.agent_last_seen_at)}；确认微信所在电脑和执行端仍在运行。`
+                        : "还没有远端执行端连上这个房间；在微信所在电脑启动执行端后会显示在这里。"}
+                  </p>
+                </div>
+                <div className="runner-alert-actions">
+                  <Button variant="primary" onClick={() => void recreatePairing()} disabled={relayBusy || !relayUrl.trim()}>
+                    {relayExpired ? "生成新配对" : "重新配对"}
+                  </Button>
+                  <Button onClick={openRelay}>远程连接</Button>
+                </div>
+              </section>
+            ) : null}
             <section
               className={cn(
                 "login-card",
@@ -543,34 +536,17 @@ export function GroupsPage({
                   </div>
                   {loginActive ? <span className="login-live">进行中</span> : null}
                 </div>
-                <div className="login-meta">
-                  <span>中继 {relayConnected ? "已连接" : "未连接"}</span>
-                  <span>
-                    远端执行端{" "}
-                    {relayAgentOnline
-                      ? runner?.relay?.agent_mode === "live"
-                        ? "在线 · 真实"
-                        : "在线 · 演练"
-                      : "离线"}
-                  </span>
-                  {relayAgentOnline && !relayAgentCanCapture ? <span>不支持登录截图</span> : null}
-                  {login?.has_image ? <span>二维码 {login.expires_in_seconds}s 后过期</span> : null}
-                  {login?.updated_at ? <span>更新于 {relativeTime(login.updated_at)}</span> : null}
-                </div>
-                <ol className="login-steps" aria-label="登录进度">
-                  <li className={cn(loginStep > 1 && "is-done", loginStep === 1 && "is-active")}>
-                    <span>1</span> 请求执行端抓取登录窗
-                  </li>
-                  <li className={cn(loginStep > 2 && "is-done", loginStep === 2 && "is-active")}>
-                    <span>2</span> 手机扫码并在手机上确认
-                  </li>
-                  <li className={cn(loginStep >= 3 && "is-done", loginStep === 3 && "is-active")}>
-                    <span>3</span> 登录后自动恢复心跳与领任务
-                  </li>
-                </ol>
+                {login?.has_image ? (
+                  <p className="login-expiry">二维码 {login.expires_in_seconds}s 后过期</p>
+                ) : null}
                 <div className="login-actions">
                   {!loginActive ? (
-                    <Button variant="primary" onClick={() => void startLogin()} disabled={loginBusy}>
+                    <Button
+                      variant="primary"
+                      onClick={() => void startLogin()}
+                      disabled={loginBusy || !loginAgentReady}
+                      title={loginAgentReady ? undefined : "远端执行端未连接，或没有登录截图能力"}
+                    >
                       <QrCode size={14} /> {loginBusy ? "请求中" : "获取登录二维码"}
                     </Button>
                   ) : (
@@ -593,7 +569,6 @@ export function GroupsPage({
                     width={login.width || undefined}
                     height={login.height || undefined}
                   />
-                  <span>执行端原始截图 · 只在内存短期显示 · 失效会自动刷新</span>
                 </div>
               ) : login?.status === "scanned" ? (
                 <div className="login-placeholder is-scanned">
@@ -627,19 +602,21 @@ export function GroupsPage({
                       ? "正在扫描微信会话，可能需要十几秒…"
                       : sync?.state === "error"
                         ? sync.last_error || "上次同步失败"
-                        : sync?.last_sync
-                          ? `上次同步 ${relativeTime(sync.last_sync)}`
+                        : lastSyncedAt
+                          ? `上次同步 ${relativeTime(lastSyncedAt)}`
                           : syncAvailability.ready
                             ? "还没有从微信同步过"
                             : syncAvailability.reason}
                   </span>
-                  <Button
-                    onClick={() => void startSync()}
-                    disabled={syncBusy || !syncAvailability.ready}
-                    title={syncAvailability.reason}
-                  >
-                    <RefreshCw size={14} /> {sync?.running ? "同步中" : "从微信同步"}
-                  </Button>
+                  {groups.length > 0 && (
+                    <Button
+                      onClick={() => void startSync()}
+                      disabled={syncBusy || !syncAvailability.ready}
+                      title={syncAvailability.reason}
+                    >
+                      <RefreshCw size={14} /> {sync?.running ? "同步中" : "从微信同步"}
+                    </Button>
+                  )}
                 </div>
                 <div className="groups-list-head">
                   <span>群名称</span>
@@ -658,7 +635,6 @@ export function GroupsPage({
                           <div className="group-copy">
                             <div className="group-name-line">
                               <strong>{group.name}</strong>
-                              {group.source !== "wechat" && <span className="quiet-tag">手动</span>}
                             </div>
                             <span>
                               {group.note && group.note !== "从微信会话自动同步" ? group.note : "微信会话"}
@@ -685,67 +661,31 @@ export function GroupsPage({
                   <EmptyState
                     icon={<UsersRound size={24} />}
                     title="还没有群"
-                    description="等本地微信库同步，或在右侧手动添加。群名必须和微信里完全一致。"
+                    description={
+                      syncAvailability.ready
+                        ? "从微信会话同步一次，这里会出现可选择的群。"
+                        : relayExpired
+                          ? "远端配对已过期。生成新配对并在微信所在电脑重启执行端后，就能同步群列表。"
+                          : "远端执行端连上后，这里会列出微信里的群。"
+                    }
+                    action={
+                      syncAvailability.ready ? (
+                        <Button
+                          variant="primary"
+                          onClick={() => void startSync()}
+                          disabled={syncBusy}
+                        >
+                          <RefreshCw size={14} /> {sync?.running ? "同步中" : "从微信同步"}
+                        </Button>
+                      ) : (
+                        <Button variant="primary" onClick={openRelay}>
+                          <Link2 size={14} /> 配置远程连接
+                        </Button>
+                      )
+                    }
                   />
                 )}
               </section>
-
-              <aside className="groups-side">
-                <section className="add-group-panel">
-                  <div className="groups-card-head">
-                    <Plus size={14} />
-                    <strong>手动添加群</strong>
-                  </div>
-                  <p>用于还没有自动同步时先建目标群；发送前执行端会再核对群名。</p>
-                  <div className="add-group-form">
-                    <label>
-                      <span>群名称</span>
-                      <input
-                        value={newGroup}
-                        onChange={(event) => setNewGroup(event.target.value)}
-                        placeholder="和微信里完全一致"
-                      />
-                    </label>
-                    <label>
-                      <span>备注</span>
-                      <input
-                        value={newNote}
-                        onChange={(event) => setNewNote(event.target.value)}
-                        placeholder="可选"
-                      />
-                    </label>
-                    <Button variant="primary" onClick={() => void addGroup()} disabled={!newGroup.trim() || adding}>
-                      <Plus size={14} /> {adding ? "添加中" : "添加"}
-                    </Button>
-                  </div>
-                </section>
-
-                <section className="groups-check">
-                  <h3>发送前会核对</h3>
-                  <ul>
-                    <li className={cn(groups.some((group) => group.enabled) && "is-ok")}>
-                      <CheckCircle2 size={13} />
-                      <span>至少启用一个群</span>
-                      <em>{enabledCount} 个</em>
-                    </li>
-                    <li className={cn(runner?.allow_live_send ? "is-ok" : "is-warn")}>
-                      <ShieldCheck size={13} />
-                      <span>真实发送总开关</span>
-                      <em>{runner?.allow_live_send ? "已开启" : "未开启"}</em>
-                    </li>
-                    <li className={cn(runnerOnline ? "is-ok" : "is-warn")}>
-                      <Radio size={13} />
-                      <span>微信执行端</span>
-                      <em>{runnerOnline ? "在线" : "离线"}</em>
-                    </li>
-                    <li className={cn(groups.length ? "is-ok" : "is-warn")}>
-                      <CircleAlert size={13} />
-                      <span>群名与微信一致</span>
-                      <em>发送时复核</em>
-                    </li>
-                  </ul>
-                </section>
-              </aside>
             </div>
           </div>
             </div>

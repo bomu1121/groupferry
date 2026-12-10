@@ -4,15 +4,11 @@ import {
   ArrowRight,
   ArrowUp,
   Check,
-  CheckCircle2,
   Clipboard,
   GripVertical,
   ImagePlus,
-  ListChecks,
   MessageSquareText,
-  Radio,
   Send,
-  ShieldCheck,
   Trash2,
   Type,
   UploadCloud
@@ -411,7 +407,6 @@ export function SendPage({
   const [preview, setPreview] = useState<DraftItem | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sending, setSending] = useState(false);
-  const [executionMode, setExecutionMode] = useState<"simulated" | "live">("simulated");
   const [lastBatch, setLastBatch] = useState<Batch | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   const [runBatch, setRunBatch] = useState<Batch | null>(null);
@@ -810,7 +805,7 @@ export function SendPage({
   const canSend =
     items.length > 0 &&
     selectedGroupList.length > 0 &&
-    (executionMode === "simulated" || allowLive) &&
+    allowLive &&
     !sending;
 
   const doSend = async () => {
@@ -830,7 +825,7 @@ export function SendPage({
       const batch = await api.send({
         items: payloadItems,
         group_ids: selectedGroupList.map((group) => group.id),
-        execution_mode: executionMode,
+        execution_mode: "live",
         title: trayTitle(items),
         settings: {
           item_delay_ms: [700, 1600],
@@ -845,11 +840,7 @@ export function SendPage({
       setRunEvents([]);
       setRunClock(Date.now());
       notify(
-        executionMode === "simulated"
-          ? "已开始模拟演练，不会操作微信"
-          : liveAgents > 0
-            ? "已交给微信端，正在按顺序发送"
-            : "微信端离线，任务已排队",
+        liveAgents > 0 ? "已交给微信端，正在按顺序发送" : "微信端离线，任务已排队",
         "success"
       );
     } catch (error) {
@@ -894,21 +885,17 @@ export function SendPage({
       ? "先放点内容"
       : !selectedGroupList.length
         ? "先选群"
-        : executionMode === "live" && !allowLive
+        : !allowLive
           ? "真实发送未开启"
-          : executionMode === "simulated"
-            ? `演练到 ${selectedGroupList.length} 个群`
-            : `发到 ${selectedGroupList.length} 个群`;
+          : `发到 ${selectedGroupList.length} 个群`;
 
   const statusText = !dashboard
     ? "正在连接控制台"
-    : executionMode === "simulated"
-      ? "演练模式 · 不会操作微信"
-      : !allowLive
-        ? "服务端未开启真实发送"
+    : !allowLive
+      ? "未开启真实发送总开关"
       : liveAgents > 0
         ? "微信端在线"
-        : "微信端离线，可以先排队";
+        : "离线排队";
 
   return (
     <>
@@ -934,7 +921,7 @@ export function SendPage({
           )}
         </div>
 
-        <div className="side-scroll">
+        <div className={cn("side-scroll", !groupsLoading && !enabledGroups.length && "is-empty")}>
           {groupsLoading ? (
             <Spinner label="载入群列表" />
           ) : enabledGroups.length ? (
@@ -965,10 +952,10 @@ export function SendPage({
         </div>
 
         <div className="side-foot">
-          <div className={cn("send-status", allowLive && liveAgents > 0 ? "is-online" : "is-idle")}>
+          <span className={cn("send-status", allowLive && liveAgents > 0 ? "is-online" : "is-idle")}>
             <span className="status-dot" />
-            <span>{statusText}</span>
-          </div>
+            {statusText}
+          </span>
           <Button
             variant="primary"
             className="send-submit"
@@ -983,8 +970,6 @@ export function SendPage({
               <span>上一趟 · {batchStatusLabel(lastBatch.status)}</span>
               <ArrowRight size={12} />
             </button>
-          ) : !runBatch ? (
-            <p className="side-hint">发出前会再确认一次。</p>
           ) : null}
             </div>
           </div>
@@ -1017,38 +1002,18 @@ export function SendPage({
             <header className="view-head send-head">
             <div>
               <h1>转发</h1>
-              <p>先收内容，再核对目标与发送方式。默认合成一条，也可以逐条单发。</p>
             </div>
             <div className="view-actions">
-              <div className="send-mode-switch" role="group" aria-label="发送方式">
-                <button
-                  type="button"
-                  className={cn(executionMode === "simulated" && "is-active")}
-                  onClick={() => setExecutionMode("simulated")}
-                  title="只记录演练，不操作微信"
-                >
-                  演练
-                </button>
-                <button
-                  type="button"
-                  className={cn(executionMode === "live" && "is-active")}
-                  onClick={() => setExecutionMode("live")}
-                  disabled={!allowLive}
-                  title={allowLive ? "真实操作微信客户端" : "先在「群」页开启真实发送总开关"}
-                >
-                  真实
-                </button>
-              </div>
-              <button type="button" className="tool-link" onClick={() => fileRef.current?.click()} disabled={uploading}>
-                <ImagePlus size={15} />
-                {uploading ? "收图中" : "图片"}
-              </button>
-              <button type="button" className="tool-link" onClick={() => setTextOpen(true)}>
-                <Type size={15} />
-                文字
-              </button>
               {!!items.length && (
                 <>
+                  <button type="button" className="tool-link" onClick={() => fileRef.current?.click()} disabled={uploading}>
+                    <ImagePlus size={15} />
+                    {uploading ? "收图中" : "图片"}
+                  </button>
+                  <button type="button" className="tool-link" onClick={() => setTextOpen(true)}>
+                    <Type size={15} />
+                    文字
+                  </button>
                   <button
                     type="button"
                     className="tool-link is-muted"
@@ -1132,11 +1097,10 @@ export function SendPage({
                   >
                     <div className="composer-drop-main">
                       <div className="composer-drop-lead">
-                        <div className="composer-drop-icon"><Clipboard size={22} /></div>
+                        <div className="composer-drop-icon"><Clipboard size={20} /></div>
                         <div className="composer-drop-copy">
-                          <span className="composer-kicker">新的一趟</span>
                           <strong>把要转发的内容放进来</strong>
-                          <p>直接粘贴 QQ / 微信里的图文，或把图片拖到窗口任意位置。</p>
+                          <p>粘贴图文，或把图片拖进窗口。</p>
                         </div>
                       </div>
                       <div className="composer-drop-actions">
@@ -1155,49 +1119,8 @@ export function SendPage({
                         </button>
                         <kbd>Ctrl V</kbd>
                       </div>
-                      <p className="composer-drop-note">图片和文字会按顺序排好，发送前仍可逐条调整。</p>
-                    </div>
-
-                    <div className="composer-preview" aria-hidden="true">
-                      <div className="composer-preview-head">
-                        <span>素材篮</span>
-                        <em>待编排</em>
-                      </div>
-                      <div className="composer-preview-row">
-                        <span className="composer-preview-icon"><ImagePlus size={15} /></span>
-                        <span><b>图片与截图</b><small>拖入 / 选择文件</small></span>
-                      </div>
-                      <div className="composer-preview-row">
-                        <span className="composer-preview-icon"><Type size={15} /></span>
-                        <span><b>文字片段</b><small>粘贴 / 手动输入</small></span>
-                      </div>
-                      <div className="composer-preview-foot">
-                        <span className="composer-preview-dot" />
-                        <span>默认合并成一条</span>
-                      </div>
                     </div>
                   </div>
-
-                  <aside className="composer-guide" aria-label="发送流程">
-                    <div className="composer-guide-head">
-                      <ListChecks size={15} />
-                      <strong>发送流程</strong>
-                    </div>
-                    <ol>
-                      <li>
-                        <span>01</span>
-                        <div><strong>收集</strong><p>图片、截图和文字先放进素材篮。</p></div>
-                      </li>
-                      <li>
-                        <span>02</span>
-                        <div><strong>编排</strong><p>拖动排序，决定合并还是逐条单发。</p></div>
-                      </li>
-                      <li>
-                        <span>03</span>
-                        <div><strong>核对</strong><p>选好群和执行方式，发出前再确认。</p></div>
-                      </li>
-                    </ol>
-                  </aside>
                 </div>
               ) : (
                 <>
@@ -1306,11 +1229,6 @@ export function SendPage({
                   </div>
                   <div className="tray-foot">
                     <span>{itemSummary(items)} · {planSummary(items)}</span>
-                    <span>{items.every((item) => itemMode(item) === "merge") ? "悬停某条可单独发" : "拖动左侧把手调整顺序"}</span>
-                  </div>
-                  <div className="tray-drop-hint">
-                    <ImagePlus size={13} />
-                    <span>继续拖入图片，或按 Ctrl+V 粘贴</span>
                   </div>
                 </>
               )}
@@ -1318,75 +1236,6 @@ export function SendPage({
             </div>
             </div>
 
-            <aside className="send-inspector" aria-label="发送检查">
-              <div className="inspector-head">
-                <div>
-                  <span>发送检查</span>
-                  <strong>{items.length ? "这一趟已成形" : "等待内容"}</strong>
-                </div>
-                <em className={cn("inspector-mode", executionMode === "live" ? "is-live" : "is-sim")}>
-                  {executionMode === "live" ? "真实" : "演练"}
-                </em>
-              </div>
-
-              {items.length ? (
-                <section className="inspector-section">
-                  <h3>这一趟</h3>
-                  <dl className="inspector-facts">
-                    <div><dt>内容</dt><dd>{itemSummary(items)}</dd></div>
-                    <div><dt>方式</dt><dd>{planSummary(items)}</dd></div>
-                    <div><dt>目标</dt><dd>{selectedGroupList.length ? `${selectedGroupList.length} 个群` : "未选群"}</dd></div>
-                  </dl>
-                </section>
-              ) : (
-                <section className="inspector-empty-block">
-                  <span>这一趟</span>
-                  <strong>还没有素材</strong>
-                  <p>放入内容后，这里会显示条数、发送方式和已选目标。</p>
-                </section>
-              )}
-
-              <section className="inspector-section">
-                <h3>目标群</h3>
-                {selectedGroupList.length ? (
-                  <div className="inspector-chips">
-                    {selectedGroupList.map((group) => <span key={group.id}>{group.name}</span>)}
-                  </div>
-                ) : (
-                  <p className="inspector-empty">在左侧勾选要发的群。</p>
-                )}
-              </section>
-
-              <section className="inspector-section">
-                <h3>发送前</h3>
-                <ul className="inspector-checks">
-                  <li className={cn(items.length > 0 && "is-ok")}>
-                    <CheckCircle2 size={13} />
-                    <span>内容已就位</span>
-                    <em>{items.length} 项</em>
-                  </li>
-                  <li className={cn(selectedGroupList.length > 0 && "is-ok")}>
-                    <CheckCircle2 size={13} />
-                    <span>目标已选</span>
-                    <em>{selectedGroupList.length} 群</em>
-                  </li>
-                  <li className={cn(executionMode === "simulated" || allowLive ? "is-ok" : "is-warn")}>
-                    <ShieldCheck size={13} />
-                    <span>{executionMode === "simulated" ? "演练模式" : "真实发送"}</span>
-                    <em>{executionMode === "simulated" ? "不操作微信" : allowLive ? "已开启" : "未开启"}</em>
-                  </li>
-                  <li className={cn(liveAgents > 0 ? "is-ok" : "is-warn")}>
-                    <Radio size={13} />
-                    <span>执行端</span>
-                    <em>{liveAgents > 0 ? `${liveAgents} 在线` : "离线会排队"}</em>
-                  </li>
-                </ul>
-              </section>
-
-              <div className="inspector-foot">
-                <p>内容和目标准备好后，从左侧按钮送出。发出前还会再确认一次。</p>
-              </div>
-            </aside>
           </div>
         </div>
       </div>

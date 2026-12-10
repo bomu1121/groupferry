@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Check,
-  CheckCircle2,
   EyeOff,
   Image as ImageIcon,
   Images,
   Plus,
-  Radio,
   RefreshCw,
-  ScanLine,
   Search,
   Send,
   Trash2,
@@ -21,38 +18,6 @@ import { cn, formatBytes, formatTime, relativeTime } from "../utils";
 import { Button, EmptyState, IconButton, Modal, Spinner, Toggle } from "../components/UI";
 
 type Notify = (message: string, kind?: "success" | "error" | "info") => void;
-
-function HarvestGuide({ online }: { online: boolean }) {
-  return (
-    <aside className="harvest-guide" aria-label="巡群说明">
-      <div className="harvest-guide-head">
-        <ScanLine size={15} />
-        <strong>巡群怎么工作</strong>
-      </div>
-      <ol>
-        <li>
-          <span>01</span>
-          <div><strong>只巡盯住的群</strong><p>执行端按间隔翻群里的新图片，不会动其他会话。</p></div>
-        </li>
-        <li>
-          <span>02</span>
-          <div><strong>重复图会合并</strong><p>同一张图被多个群发过，只保留一份并标出见过几次。</p></div>
-        </li>
-        <li>
-          <span>03</span>
-          <div><strong>选中再转发</strong><p>图片先留在图库，选中后才进入转发素材篮。</p></div>
-        </li>
-      </ol>
-      <div className="harvest-guide-status">
-        <span className={cn(online ? "is-ok" : "is-warn")}>
-          {online ? <CheckCircle2 size={13} /> : <Radio size={13} />}
-          {online ? "微信端在线" : "微信端离线，会排队"}
-        </span>
-        <span>自动巡群可以随时在左侧关闭。</span>
-      </div>
-    </aside>
-  );
-}
 
 export function HarvestPage({
   dashboard,
@@ -74,7 +39,6 @@ export function HarvestPage({
   const [addOpen, setAddOpen] = useState(false);
   const [allGroups, setAllGroups] = useState<TargetGroup[]>([]);
   const [query, setQuery] = useState("");
-  const [manualName, setManualName] = useState("");
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -245,7 +209,8 @@ export function HarvestPage({
     });
   };
 
-  const candidates = allGroups.filter(
+  const syncedGroups = allGroups.filter((group) => group.source === "wechat");
+  const candidates = syncedGroups.filter(
     (group) => !watched.has(group.name) && (!query.trim() || group.name.includes(query.trim()))
   );
 
@@ -328,15 +293,13 @@ export function HarvestPage({
                     </div>
                   ))}
                 </div>
-              ) : (
-                <div className="side-empty">
-                  <p>还没有要盯的群。先挑一个群，执行端才会去翻它的图。</p>
-                </div>
-              )}
+              ) : null}
 
-              <button type="button" className="watch-add" onClick={() => void openAdd()}>
-                <Plus size={14} /> 添加要盯的群
-              </button>
+              {groups.length > 0 && (
+                <button type="button" className="watch-add" onClick={() => void openAdd()}>
+                  <Plus size={14} /> 添加要盯的群
+                </button>
+              )}
             </div>
 
             <div className="side-foot">
@@ -364,7 +327,6 @@ export function HarvestPage({
               <header className="view-head harvest-head">
                 <div>
                   <h1>拾图</h1>
-                  <p>盯住几个群，把值得留下的图片收回来；已经有人发过的会标出来，选中就能直接转去转发。</p>
                 </div>
                 <div className="view-actions harvest-actions">
                   <div className="harvest-seg" role="group" aria-label="筛图">
@@ -446,7 +408,6 @@ export function HarvestPage({
                       description="把常发弔图的群加进来，微信端会按间隔去翻新图。"
                       action={<Button variant="primary" onClick={() => void openAdd()}><Plus size={14} /> 添加群</Button>}
                     />
-                    <HarvestGuide online={online} />
                   </div>
                 ) : images.length ? (
                   <>
@@ -525,7 +486,6 @@ export function HarvestPage({
                       }
                       action={<Button onClick={() => void scanNow()}><RefreshCw size={14} /> 现在巡一遍</Button>}
                     />
-                    <HarvestGuide online={online} />
                   </div>
                 )}
               </div>
@@ -600,7 +560,7 @@ export function HarvestPage({
       <Modal
         open={addOpen}
         title="盯哪些群"
-        description="从微信同步到的群列表里挑；也可以手动输入和微信里完全一致的群名。"
+        description="从微信同步到的群列表里选一个。"
         onClose={() => setAddOpen(false)}
         width={560}
       >
@@ -629,28 +589,13 @@ export function HarvestPage({
             ))
           ) : (
             <p className="harvest-pick-empty">
-              {query ? "没有找到这个群，可以在下面手动加。" : "同步到的群都已经在盯了。"}
+              {!syncedGroups.length
+                ? "还没有同步到群，请先在「群」页从微信同步。"
+                : query
+                  ? "没有找到这个群。"
+                  : "同步到的群都已经在盯了。"}
             </p>
           )}
-        </div>
-        <div className="harvest-manual">
-          <input
-            value={manualName}
-            onChange={(event) => setManualName(event.target.value)}
-            placeholder="手动输入群名"
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && manualName.trim()) {
-                void addWatch(manualName).then(() => setManualName(""));
-              }
-            }}
-          />
-          <Button
-            variant="primary"
-            disabled={!manualName.trim() || adding}
-            onClick={() => void addWatch(manualName).then(() => setManualName(""))}
-          >
-            <Plus size={14} /> 添加
-          </Button>
         </div>
       </Modal>
     </>

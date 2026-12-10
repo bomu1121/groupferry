@@ -34,6 +34,6 @@ export function resolveSyncAvailability(state: SyncRunnerState): SyncAvailabilit
   return {
     ready: false,
     route: "none",
-    reason: "先在本机启动真实执行端，或配置远程中继",
+    reason: "先配置远程中继，并在微信所在电脑启动真实执行端",
   };
 }

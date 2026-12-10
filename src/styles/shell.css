@@ -149,7 +149,7 @@ body.is-moving-window * {
   min-width: 0;
   margin-left: 4px;
   color: var(--shell-ink-3);
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .shell-crumbs svg {
@@ -286,7 +286,7 @@ button.shell-crumb-part:hover {
   height: 100%;
   padding: 40px;
   color: var(--ink-3);
-  font: 400 12px/1.7 var(--sans);
+  font: 400 12.5px/1.7 var(--sans);
   text-align: center;
 }
 
@@ -297,7 +297,7 @@ button.shell-crumb-part:hover {
   border-radius: 8px;
   background: color-mix(in srgb, var(--red) 6%, var(--surface));
   color: var(--red);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 /* ---------- activity rail ---------- */
@@ -379,7 +379,7 @@ button.shell-crumb-part:hover {
   border-radius: 6px;
   background: color-mix(in srgb, var(--shell-ink) 94%, var(--shell-surface));
   color: var(--shell-surface);
-  font: 500 10.5px/1 var(--sans);
+  font: 500 11px/1 var(--sans);
   white-space: nowrap;
   pointer-events: none;
   opacity: 0;
@@ -393,7 +393,7 @@ button.shell-crumb-part:hover {
 .shell-rail-tip kbd {
   margin-left: 7px;
   color: color-mix(in srgb, var(--shell-surface) 62%, transparent);
-  font: 400 9px/1 var(--mono);
+  font: 400 10px/1 var(--mono);
 }
 
 .shell-rail-item:hover .shell-rail-tip,
@@ -425,7 +425,7 @@ button.shell-crumb-part:hover {
   border-radius: 50%;
   background: var(--shell-selected);
   color: var(--shell-ink-2);
-  font: 500 10px/1 var(--shell-font);
+  font: 500 11px/1 var(--shell-font);
   text-transform: uppercase;
 }
 
@@ -461,13 +461,13 @@ button.shell-crumb-part:hover {
   gap: 6px;
   padding: 18px 16px;
   color: var(--ink-3);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.7;
 }
 
 .shell-sidebar-placeholder b {
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
 }
 
@@ -574,7 +574,7 @@ body.is-resizing-panel .shell-body {
 .shell-menu-section {
   padding: 7px 9px 4px;
   color: var(--ink-3);
-  font: 600 9px/1 var(--sans);
+  font: 600 10px/1 var(--sans);
   letter-spacing: 0.1em;
   text-transform: uppercase;
 }
@@ -590,7 +590,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 6px;
   background: transparent;
   color: var(--ink-2);
-  font: 400 11.5px/1 var(--sans);
+  font: 400 12px/1 var(--sans);
   text-align: left;
   cursor: pointer;
 }
@@ -620,7 +620,7 @@ body.is-resizing-panel .shell-body {
 
 .shell-menu kbd {
   color: var(--ink-3);
-  font: 400 9px/1 var(--mono);
+  font: 400 10px/1 var(--mono);
 }
 
 .shell-menu-sep {
@@ -632,7 +632,7 @@ body.is-resizing-panel .shell-body {
 .shell-menu-foot {
   padding: 8px 9px 6px;
   color: var(--ink-3);
-  font: 400 9.5px/1.5 var(--sans);
+  font: 400 10.5px/1.5 var(--sans);
 }
 
 /* ---------- welcome ---------- */
@@ -661,7 +661,7 @@ body.is-resizing-panel .shell-body {
 
 .shell-welcome-card .kicker {
   color: var(--ink-3);
-  font: 600 9px/1 var(--sans);
+  font: 600 10px/1 var(--sans);
   letter-spacing: 0.16em;
 }
 
@@ -802,7 +802,7 @@ body.is-resizing-panel .shell-body {
 
 .shell-sidebar .side-total {
   color: var(--shell-ink-3);
-  font: 500 10px/1 var(--sans);
+  font: 500 11px/1 var(--sans);
 }
 
 .shell-sidebar .side-head-actions {
@@ -828,7 +828,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 8px;
   background: var(--shell-surface);
   color: var(--shell-ink);
-  font: 400 12px/1 var(--sans);
+  font: 400 12.5px/1 var(--sans);
 }
 
 .shell-sidebar .side-filter::placeholder {
@@ -866,7 +866,7 @@ body.is-resizing-panel .shell-body {
   height: 22px;
   border-radius: 6px;
   color: var(--shell-ink-3);
-  font: 500 10.5px/1 var(--sans);
+  font: 500 11px/1 var(--sans);
 }
 
 .shell-sidebar .side-view-switch button:hover {
@@ -926,7 +926,7 @@ body.is-resizing-panel .shell-body {
 
 .shell-sidebar .section-label button,
 .shell-sidebar .tree-section-head button {
-  font: 500 11px/1 var(--sans);
+  font: 500 11.5px/1 var(--sans);
   letter-spacing: 0;
   text-transform: none;
 }
@@ -1097,7 +1097,7 @@ body.is-resizing-panel .shell-body {
 
 .note-layout .rail-meta {
   color: var(--shell-ink-3);
-  font: 400 11px/1 var(--sans);
+  font: 400 11.5px/1 var(--sans);
 }
 
 .note-layout .rail-tabs {
@@ -1124,7 +1124,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 7px;
   background: transparent;
   color: var(--shell-ink-3);
-  font: 500 11px/1 var(--sans);
+  font: 500 11.5px/1 var(--sans);
   white-space: nowrap;
   transition: background-color 0.12s ease, color 0.12s ease;
 }
@@ -1147,17 +1147,17 @@ body.is-resizing-panel .shell-body {
 
 .note-layout .rail-tabs button span {
   color: inherit;
-  font: 500 10.5px/1 var(--sans);
+  font: 500 11px/1 var(--sans);
   opacity: 1;
 }
 
 .note-layout .rail-tabs button .rail-tab-text {
-  font: 500 10.5px/1 var(--sans);
+  font: 500 11px/1 var(--sans);
 }
 
 .note-layout .rail-tabs button .rail-tab-count {
   color: var(--shell-ink-3);
-  font: 500 9px/1 var(--sans);
+  font: 500 10px/1 var(--sans);
   opacity: 0.75;
 }
 
@@ -1303,7 +1303,7 @@ body.is-resizing-panel .shell-body {
   padding: 0 2px 9px;
   border-bottom: 0;
   color: var(--shell-ink-3);
-  font: 400 10.5px/1.4 var(--sans);
+  font: 400 11px/1.4 var(--sans);
 }
 
 .tag-board-title b {
@@ -1328,7 +1328,7 @@ body.is-resizing-panel .shell-body {
 
 .tag-search input {
   color: var(--shell-ink);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .tag-search input::placeholder {
@@ -1343,7 +1343,7 @@ body.is-resizing-panel .shell-body {
   padding: 6px 7px;
   border-radius: 7px;
   color: var(--shell-ink-3);
-  font: 500 11px/1.4 var(--sans);
+  font: 500 11.5px/1.4 var(--sans);
 }
 
 .tag-group-head:hover {
@@ -1383,7 +1383,7 @@ body.is-resizing-panel .shell-body {
 
 .tag-name {
   color: var(--shell-ink-2);
-  font: 400 12px/1.45 var(--sans);
+  font: 400 12.5px/1.45 var(--sans);
 }
 
 .tag-row[aria-pressed="true"] .tag-name,
@@ -1393,7 +1393,7 @@ body.is-resizing-panel .shell-body {
 
 .tag-count {
   color: var(--shell-ink-3);
-  font: 400 10px/1.4 var(--sans);
+  font: 400 11px/1.4 var(--sans);
 }
 
 .tag-main {
@@ -1423,7 +1423,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 6px;
   background: var(--shell-hover);
   color: var(--shell-ink);
-  font: 500 11px/1.4 var(--sans);
+  font: 500 11.5px/1.4 var(--sans);
 }
 
 .q-chip button {
@@ -1436,7 +1436,7 @@ body.is-resizing-panel .shell-body {
 
 .q-empty {
   color: var(--shell-ink-3);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .mode {
@@ -1449,7 +1449,7 @@ body.is-resizing-panel .shell-body {
   height: 27px;
   background: transparent;
   color: var(--shell-ink-3);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .mode button[aria-pressed="true"] {
@@ -1459,7 +1459,7 @@ body.is-resizing-panel .shell-body {
 
 .q-clear {
   color: var(--shell-ink-3);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .q-clear:hover {
@@ -1469,7 +1469,7 @@ body.is-resizing-panel .shell-body {
 .tag-summary {
   padding: 15px 0 5px;
   color: var(--shell-ink-3);
-  font: 400 10.5px/1.4 var(--sans);
+  font: 400 11px/1.4 var(--sans);
 }
 
 .tag-summary b {
@@ -1500,7 +1500,7 @@ body.is-resizing-panel .shell-body {
 .result-meta {
   margin-top: 3px;
   color: var(--shell-ink-3);
-  font: 400 10.5px/1.5 var(--sans);
+  font: 400 11px/1.5 var(--sans);
 }
 
 .result-tag {
@@ -1509,7 +1509,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 5px;
   background: var(--shell-sidebar-bg);
   color: var(--shell-ink-2);
-  font: 400 10px/1.7 var(--sans);
+  font: 400 11px/1.7 var(--sans);
 }
 
 .result-tag:hover,
@@ -1572,7 +1572,7 @@ body.is-resizing-panel .shell-body {
 
 .force-stats {
   color: var(--shell-ink-3);
-  font: 400 10px/1.4 var(--sans);
+  font: 400 11px/1.4 var(--sans);
 }
 
 .force-tool,
@@ -1584,7 +1584,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 7px;
   background: transparent;
   color: var(--shell-ink-2);
-  font: 500 10.5px/1 var(--sans);
+  font: 500 11px/1 var(--sans);
 }
 
 .force-tool:hover,
@@ -1615,7 +1615,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 7px;
   background: var(--shell-sidebar-bg);
   color: var(--shell-ink);
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .fv-search input::placeholder {
@@ -1648,7 +1648,7 @@ body.is-resizing-panel .shell-body {
 
 .fv-result em {
   color: var(--shell-ink-3);
-  font-size: 9px;
+  font-size: 10px;
 }
 
 .force-canvas {
@@ -1668,12 +1668,12 @@ body.is-resizing-panel .shell-body {
 
 .fv-note .fv-label {
   color: var(--shell-ink);
-  font: 500 11px/1.35 var(--sans);
+  font: 500 11.5px/1.35 var(--sans);
 }
 
 .fv-note .fv-sub {
   color: var(--shell-ink-3);
-  font-size: 8.5px;
+  font-size: 10px;
 }
 
 .fv-note.is-focus {
@@ -1846,7 +1846,7 @@ body.is-resizing-panel .shell-body {
 .studio-eyebrow {
   margin-bottom: 4px;
   color: var(--shell-ink-3);
-  font: 500 10.5px/1.4 var(--sans);
+  font: 500 11px/1.4 var(--sans);
   letter-spacing: 0.025em;
 }
 
@@ -1862,12 +1862,12 @@ body.is-resizing-panel .shell-body {
 .sources-search input,
 .plugin-rail-search input {
   color: var(--shell-ink);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .sources-total {
   color: var(--shell-ink-3);
-  font: 400 10.5px/1.5 var(--sans);
+  font: 400 11px/1.5 var(--sans);
 }
 
 .sources-section-head h2 {
@@ -1878,7 +1878,7 @@ body.is-resizing-panel .shell-body {
 
 .sources-section-head > span {
   color: var(--shell-ink-3);
-  font: 400 10px/1.5 var(--sans);
+  font: 400 11px/1.5 var(--sans);
 }
 
 .source-citation-group,
@@ -1904,7 +1904,7 @@ body.is-resizing-panel .shell-body {
 
 .source-citation-group-head span {
   color: var(--shell-ink-3);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .source-citation-row {
@@ -1940,7 +1940,7 @@ body.is-resizing-panel .shell-body {
 
 .plugin-row-title {
   color: var(--shell-ink-2);
-  font: 500 11.5px/1.4 var(--sans);
+  font: 500 12px/1.4 var(--sans);
 }
 
 .plugin-row.is-active .plugin-row-title {
@@ -1969,7 +1969,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 7px;
   background: var(--shell-surface);
   color: var(--shell-ink-2);
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .prod-btn:hover {
@@ -2009,7 +2009,7 @@ body.is-resizing-panel .shell-body {
 
 .studio-meta-line {
   color: var(--shell-ink-3);
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .studio-preview {
@@ -2069,7 +2069,7 @@ body.is-resizing-panel .shell-body {
 .prod-section-note,
 .prod-section-head p {
   color: var(--shell-ink-3);
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .prod-quick {
@@ -2087,7 +2087,7 @@ body.is-resizing-panel .shell-body {
 
 .prod-quick-kicker > span:first-child {
   color: var(--shell-ink-2);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .prod-quick-chip {
@@ -2146,13 +2146,13 @@ body.is-resizing-panel .shell-body {
   border-color: var(--shell-border);
   background: var(--shell-hover);
   color: var(--shell-ink-3);
-  font-size: 9px;
+  font-size: 10px;
 }
 
 .prod-engine-mode-desc,
 .prod-engine-mode-row span {
   color: var(--shell-ink-2);
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .prod-engine-mode-row b {
@@ -2178,7 +2178,7 @@ body.is-resizing-panel .shell-body {
 
 .prod-source-title {
   color: var(--shell-ink);
-  font: 500 11.5px/1.4 var(--sans);
+  font: 500 12px/1.4 var(--sans);
 }
 
 .prod-source-desc,
@@ -2196,7 +2196,7 @@ body.is-resizing-panel .shell-body {
 
 .prod-task-title {
   color: var(--shell-ink-2);
-  font: 500 11.5px/1.45 var(--sans);
+  font: 500 12px/1.45 var(--sans);
 }
 
 .prod-task-row:hover {
@@ -2347,7 +2347,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 9px;
   background: var(--shell-selected);
   color: var(--shell-ink);
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .shell-account-copy {
@@ -2372,13 +2372,13 @@ body.is-resizing-panel .shell-body {
 
 .shell-account-copy small {
   color: var(--shell-ink-3);
-  font: 400 9.5px/1.35 var(--mono);
+  font: 400 10.5px/1.35 var(--mono);
 }
 
 .shell-account-section {
   padding: 7px 9px 4px;
   color: var(--shell-ink-3);
-  font: 500 9px/1 var(--sans);
+  font: 500 10px/1 var(--sans);
   letter-spacing: 0.07em;
   text-transform: uppercase;
 }
@@ -2394,7 +2394,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 6px;
   background: transparent;
   color: var(--shell-ink-2);
-  font: 400 11.5px/1 var(--sans);
+  font: 400 12px/1 var(--sans);
   text-align: left;
   cursor: pointer;
 }
@@ -2419,7 +2419,7 @@ body.is-resizing-panel .shell-body {
 
 .shell-account-menu button kbd {
   color: var(--shell-ink-3);
-  font: 400 8.5px/1 var(--mono);
+  font: 400 10px/1 var(--mono);
 }
 
 .shell-account-menu .shell-menu-sep {
@@ -2435,7 +2435,7 @@ body.is-resizing-panel .shell-body {
   border-top: 1px solid var(--shell-border);
   margin-top: 5px;
   color: var(--shell-ink-3);
-  font: 400 9.5px/1.4 var(--sans);
+  font: 400 10.5px/1.4 var(--sans);
 }
 
 /* ---------- Sync status popover ---------- */
@@ -2505,7 +2505,7 @@ body.is-resizing-panel .shell-body {
 
 .shell-sync-heading small {
   color: var(--shell-ink-3);
-  font: 400 9.5px/1.25 var(--sans);
+  font: 400 10.5px/1.25 var(--sans);
 }
 
 .shell-sync-pill {
@@ -2518,7 +2518,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 999px;
   background: var(--shell-hover);
   color: var(--shell-ink-2);
-  font: 500 9.5px/1 var(--sans);
+  font: 500 10.5px/1 var(--sans);
 }
 
 .shell-sync-pill i {
@@ -2568,7 +2568,7 @@ body.is-resizing-panel .shell-body {
   display: block;
   margin-bottom: 3px;
   color: var(--shell-ink-3);
-  font: 500 9px/1 var(--sans);
+  font: 500 10px/1 var(--sans);
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -2583,7 +2583,7 @@ body.is-resizing-panel .shell-body {
 .shell-sync-hero p {
   margin-top: 4px;
   color: var(--shell-ink-2);
-  font: 400 11px/1.55 var(--sans);
+  font: 400 11.5px/1.55 var(--sans);
 }
 
 .shell-sync-progress {
@@ -2643,7 +2643,7 @@ body.is-resizing-panel .shell-body {
 
 .shell-sync-stat span {
   color: var(--shell-ink-3);
-  font: 400 9px/1.2 var(--sans);
+  font: 400 10px/1.2 var(--sans);
 }
 
 .shell-sync-section {
@@ -2653,7 +2653,7 @@ body.is-resizing-panel .shell-body {
 .shell-sync-label {
   margin-bottom: 7px;
   color: var(--shell-ink-3);
-  font: 500 9px/1 var(--sans);
+  font: 500 10px/1 var(--sans);
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -2692,13 +2692,13 @@ body.is-resizing-panel .shell-body {
 
 .shell-sync-server-copy b {
   color: var(--shell-ink);
-  font: 500 11.5px/1.25 var(--sans);
+  font: 500 12px/1.25 var(--sans);
 }
 
 .shell-sync-server-copy small {
   overflow: hidden;
   color: var(--shell-ink-3);
-  font: 400 9.5px/1.3 var(--mono);
+  font: 400 10.5px/1.3 var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2706,13 +2706,13 @@ body.is-resizing-panel .shell-body {
 .shell-sync-latency {
   flex: none;
   color: var(--shell-ink-3);
-  font: 400 9.5px/1 var(--mono);
+  font: 400 10.5px/1 var(--mono);
 }
 
 .shell-sync-hint {
   margin-top: 6px;
   color: var(--shell-ink-3);
-  font: 400 10px/1.5 var(--sans);
+  font: 400 11px/1.5 var(--sans);
   word-break: break-word;
 }
 
@@ -2725,7 +2725,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 8px;
   background: color-mix(in srgb, var(--red) 7%, transparent);
   color: var(--red);
-  font: 400 10px/1.5 var(--sans);
+  font: 400 11px/1.5 var(--sans);
   word-break: break-word;
 }
 
@@ -2748,12 +2748,12 @@ body.is-resizing-panel .shell-body {
   border-radius: 6px;
   background: var(--shell-hover);
   color: var(--shell-ink-3);
-  font: 400 9.5px/1 var(--sans);
+  font: 400 10.5px/1 var(--sans);
 }
 
 .shell-sync-report b {
   color: var(--shell-ink);
-  font: 600 11px/1 var(--sans);
+  font: 600 11.5px/1 var(--sans);
 }
 
 .shell-sync-report b.is-warn {
@@ -2766,7 +2766,7 @@ body.is-resizing-panel .shell-body {
   gap: 4px;
   margin-top: 7px;
   color: var(--green);
-  font: 400 9.5px/1.4 var(--sans);
+  font: 400 10.5px/1.4 var(--sans);
 }
 
 .shell-sync-ids {
@@ -2787,7 +2787,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 7px;
   background: transparent;
   color: var(--shell-ink-3);
-  font: 400 9px/1 var(--sans);
+  font: 400 10px/1 var(--sans);
   cursor: pointer;
 }
 
@@ -2815,7 +2815,7 @@ body.is-resizing-panel .shell-body {
   min-width: 0;
   overflow: hidden;
   color: var(--shell-ink-2);
-  font: 400 9px/1 var(--mono);
+  font: 400 10px/1 var(--mono);
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2843,7 +2843,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 8px;
   background: var(--shell-ink);
   color: var(--shell-surface);
-  font: 500 11px/1 var(--sans);
+  font: 500 11.5px/1 var(--sans);
   cursor: pointer;
   transition: opacity 0.12s ease, background-color 0.12s ease;
 }
@@ -2873,7 +2873,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 7px;
   background: transparent;
   color: var(--shell-ink-2);
-  font: 400 10px/1 var(--sans);
+  font: 400 11px/1 var(--sans);
   cursor: pointer;
 }
 
@@ -2894,7 +2894,7 @@ body.is-resizing-panel .shell-body {
   padding: 8px 14px 10px;
   border-top: 1px solid var(--shell-border-light);
   color: var(--shell-ink-3);
-  font: 400 9px/1.4 var(--sans);
+  font: 400 10px/1.4 var(--sans);
 }
 
 .shell-sync-foot svg.is-ok {
@@ -2991,7 +2991,7 @@ body.is-resizing-panel .shell-body {
   overflow: hidden;
   margin-left: 4px;
   color: var(--shell-ink-3);
-  font: 500 10.5px/1 var(--sans);
+  font: 500 11px/1 var(--sans);
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3021,7 +3021,7 @@ body.is-resizing-panel .shell-body {
 
 .shell-sidebar .side-total {
   color: var(--shell-ink-3);
-  font: 400 11px/1 var(--shell-font);
+  font: 400 11.5px/1 var(--shell-font);
 }
 
 .shell-sidebar .side-tool {
@@ -3046,7 +3046,7 @@ body.is-resizing-panel .shell-body {
   border: 0;
   border-radius: 10px;
   background: var(--shell-hover);
-  font: 400 12px/1 var(--shell-font);
+  font: 400 12.5px/1 var(--shell-font);
 }
 
 .shell-sidebar .side-filter:hover {
@@ -3075,7 +3075,7 @@ body.is-resizing-panel .shell-body {
   height: 26px;
   padding: 0 9px;
   border-radius: 7px;
-  font: 400 11.5px/1 var(--shell-font);
+  font: 400 12px/1 var(--shell-font);
 }
 
 .shell-sidebar .side-view-switch button.is-active {
@@ -3087,7 +3087,7 @@ body.is-resizing-panel .shell-body {
 .shell-sidebar .side-utility-btn {
   height: 26px;
   border-radius: 7px;
-  font: 400 10.5px/1 var(--shell-font);
+  font: 400 11px/1 var(--shell-font);
 }
 
 .shell-sidebar .side-utility-icon {
@@ -3101,7 +3101,7 @@ body.is-resizing-panel .shell-body {
 
 .shell-sidebar .section-label button,
 .shell-sidebar .tree-section-head button {
-  font: 500 12px/1 var(--shell-font);
+  font: 500 12.5px/1 var(--shell-font);
 }
 
 .shell-sidebar .tree-row {
@@ -3118,7 +3118,7 @@ body.is-resizing-panel .shell-body {
 }
 
 .shell-sidebar .tree-anno {
-  font: 500 9.5px/1 var(--shell-font);
+  font: 500 10.5px/1 var(--shell-font);
 }
 
 .shell-sidebar .tree-lead {
@@ -3135,7 +3135,7 @@ body.is-resizing-panel .shell-body {
   margin: 0 -8px;
   padding: 0 12px;
   border-top: 1px solid var(--shell-border-light);
-  font: 400 10.5px/1 var(--shell-font);
+  font: 400 11px/1 var(--shell-font);
 }
 
 .side-sync-state {
@@ -3169,7 +3169,7 @@ body.is-resizing-panel .shell-body {
   .note-layout .rail-tabs .rail-tab-text {
     display: inline;
     margin-left: 4px;
-    font: 500 10.5px/1 var(--sans);
+    font: 500 11px/1 var(--sans);
   }
 
   .note-layout .rail-tabs button {
@@ -3245,7 +3245,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 0;
   background: transparent;
   color: var(--shell-ink-3);
-  font: 400 10px/1 var(--shell-font);
+  font: 400 11px/1 var(--shell-font);
   opacity: 0.7;
 }
 
@@ -3311,7 +3311,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 999px;
   background: var(--shell-hover);
   color: var(--shell-ink-3);
-  font-size: 9px;
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -3323,7 +3323,7 @@ body.is-resizing-panel .shell-body {
   height: 30px;
   padding-left: 30px;
   background: color-mix(in srgb, var(--shell-surface) 58%, transparent);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .shell-sidebar .side-filter:focus {
@@ -3534,7 +3534,7 @@ body.is-resizing-panel .shell-body {
 }
 
 .ctx-head {
-  font: 500 11px/1.35 var(--shell-font);
+  font: 500 11.5px/1.35 var(--shell-font);
 }
 
 /* Legacy P278 rules collapse the rail by zeroing its width and display, which
@@ -3609,7 +3609,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 0;
   background: transparent;
   color: var(--shell-ink-3);
-  font: 400 10.5px/1 var(--shell-font);
+  font: 400 11px/1 var(--shell-font);
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
@@ -3658,7 +3658,7 @@ body.is-resizing-panel .shell-body {
 
 .shell-sidebar .section-toggle,
 .shell-sidebar .section-title {
-  font: 500 12px/1 var(--shell-font);
+  font: 500 12.5px/1 var(--shell-font);
   letter-spacing: 0;
   text-transform: none;
 }
@@ -3669,7 +3669,7 @@ body.is-resizing-panel .shell-body {
   height: 14px;
   margin-left: 0;
   color: var(--shell-ink-3);
-  font: 400 9.5px/1 var(--shell-font);
+  font: 400 10.5px/1 var(--shell-font);
   font-variant-numeric: tabular-nums;
 }
 
@@ -3680,7 +3680,7 @@ body.is-resizing-panel .shell-body {
   border-radius: 6px;
   background: transparent;
   color: var(--shell-ink-3);
-  font: 400 10.5px/1 var(--shell-font);
+  font: 400 11px/1 var(--shell-font);
 }
 
 .shell-sidebar .side-unread-filter:hover {
@@ -3750,7 +3750,7 @@ body.is-resizing-panel .shell-body {
 .shell-sidebar .up-count {
   flex: none;
   color: var(--shell-ink-3);
-  font: 400 10px/1 var(--shell-font);
+  font: 400 11px/1 var(--shell-font);
   font-variant-numeric: tabular-nums;
 }
 

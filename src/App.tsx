@@ -5,10 +5,8 @@ import {
   Clock3,
   History,
   Images,
-  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
-  RefreshCw,
   Send,
   UsersRound,
   X,
@@ -71,12 +69,21 @@ export default function App() {
   // first frame made later opens look collapsed.
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [active, setActive] = useState(true);
   const [forwardDraftId, setForwardDraftId] = useState<string | null>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
   const sidebarResize = useRef<{ startX: number; startWidth: number } | null>(null);
   const narrowRef = useRef(window.innerWidth <= 820);
+  const autoCollapsedRef = useRef(false);
+
+  const toggleSidebar = useCallback(() => {
+    autoCollapsedRef.current = false;
+    setSidebarOpen((open) => !open);
+  }, []);
+
+  const closeSidebar = useCallback(() => {
+    autoCollapsedRef.current = false;
+    setSidebarOpen(false);
+  }, []);
 
   const bodyStyle = {
     "--shell-sidebar-width": `${sidebarWidth}px`
@@ -132,7 +139,7 @@ export default function App() {
     const onKey = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "b") {
         event.preventDefault();
-        setSidebarOpen((open) => !open);
+        toggleSidebar();
       }
       if ((event.ctrlKey || event.metaKey) && ["1", "2", "3", "4"].includes(event.key)) {
         event.preventDefault();
@@ -141,30 +148,42 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+  }, [toggleSidebar]);
+
+  // A narrow pane starts with the sidebar closed so the first screen is the
+  // actual work area, not a drawer covering it. Wait one short frame because
+  // the host can mount the iframe before its real panel width is applied.
+  useEffect(() => {
+    if (window.innerWidth > 820) return;
+    const timer = window.setTimeout(() => {
+      if (window.innerWidth > 820) return;
+      autoCollapsedRef.current = true;
+      setSidebarOpen(false);
+    }, 120);
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
     const onResize = () => {
       const narrow = window.innerWidth <= 820;
-      if (narrow && !narrowRef.current) setSidebarOpen(false);
+      const wasNarrow = narrowRef.current;
+      if (narrow && !wasNarrow) {
+        setSidebarOpen((open) => {
+          if (open) autoCollapsedRef.current = true;
+          return false;
+        });
+      } else if (!narrow && wasNarrow && autoCollapsedRef.current) {
+        autoCollapsedRef.current = false;
+        setSidebarOpen(true);
+      }
       narrowRef.current = narrow;
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const close = (event: MouseEvent) => {
-      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
-    };
-    window.addEventListener("mousedown", close);
-    return () => window.removeEventListener("mousedown", close);
-  }, [menuOpen]);
-
   const navigate = (next: ViewKey) => {
     setView(next);
-    setMenuOpen(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -177,7 +196,7 @@ export default function App() {
   const connectionLabel = !dashboard
     ? "正在连接"
     : !dashboard.allow_live_send
-      ? "微信未开启 · 可演练"
+      ? "微信未开启"
       : liveAgents > 0
         ? "微信端在线"
         : "微信端离线";
@@ -259,39 +278,10 @@ export default function App() {
             className="shell-icon-btn"
             aria-label={sidebarOpen ? "收起侧栏" : "展开侧栏"}
             title={sidebarOpen ? "收起侧栏 (Ctrl+B)" : "展开侧栏 (Ctrl+B)"}
-            onClick={() => setSidebarOpen((open) => !open)}
+            onClick={toggleSidebar}
           >
             {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
           </button>
-          <div className="shell-menu-wrap" ref={menuRef}>
-            <button
-              type="button"
-              className={cn("shell-icon-btn", menuOpen && "is-active")}
-              title="更多"
-              aria-label="更多操作"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((open) => !open)}
-            >
-              <MoreHorizontal size={16} />
-            </button>
-            {menuOpen && (
-              <div className="shell-menu" role="menu" aria-label="更多操作">
-                <div className="shell-menu-section">群渡</div>
-                <button type="button" role="menuitem" onClick={() => void refreshDashboard()}>
-                  <RefreshCw size={14} /><span>刷新状态</span>
-                </button>
-                <button type="button" role="menuitem" onClick={() => navigate("groups")}>
-                  <UsersRound size={14} /><span>微信端与群</span>
-                </button>
-                <div className="shell-menu-sep" />
-                <div className="shell-menu-section">界面</div>
-                <button type="button" role="menuitem" onClick={() => setSidebarOpen((open) => !open)}>
-                  {sidebarOpen ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
-                  <span>{sidebarOpen ? "收起侧栏" : "展开侧栏"}</span><kbd>Ctrl B</kbd>
-                </button>
-              </div>
-            )}
-          </div>
         </div>
 
       </header>
@@ -338,7 +328,7 @@ export default function App() {
             type="button"
             className="gf-scrim"
             aria-label="收起侧栏"
-            onClick={() => setSidebarOpen(false)}
+            onClick={closeSidebar}
           />
         )}
 

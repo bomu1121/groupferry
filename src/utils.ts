@@ -80,7 +80,7 @@ export function groupSourceLabel(source: string): string {
     {
       builtin: "安全测试",
       demo: "示例",
-      manual: "手动添加",
+      manual: "旧条目",
       wechat: "微信同步"
     }[source] || source
   );

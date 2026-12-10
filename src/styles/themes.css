@@ -2,17 +2,17 @@
  * `data-theme` selects the palette and `data-mode` selects light/dark. The
  * inline script in index.html sets both before the first paint. */
 :root[data-theme="neutral"][data-mode="light"] {
-  --paper: #f6f8fa;
+  --paper: #f3f3f3;
   --surface: #ffffff;
-  --rail: #eef1f4;
-  --ink: #1f2328;
-  --ink-2: #57606a;
-  --ink-3: #5f6b76;
-  --line: #d8dee4;
-  --line-2: #afb8c1;
+  --rail: #f9f9f9;
+  --ink: #1a1c1f;
+  --ink-2: #5b5d61;
+  --ink-3: #8b8d91;
+  --line: rgb(26 28 31 / 0.085);
+  --line-2: rgb(26 28 31 / 0.16);
   --blue: #0969da;
-  --blue-soft: #eef2f6;
-  --blue-line: #b6c9dc;
+  --blue-soft: rgb(26 28 31 / 0.075);
+  --blue-line: rgb(9 105 218 / 0.35);
   --gold: #9a6700;
   --gold-soft: #fff8c5;
   --gold-line: #e5c76b;
@@ -21,17 +21,17 @@
   --red: #cf222e;
 }
 :root[data-theme="neutral"][data-mode="dark"] {
-  --paper: #0d1117;
-  --surface: #161b22;
-  --rail: #10151c;
-  --ink: #e6edf3;
-  --ink-2: #b1bac4;
-  --ink-3: #8b949e;
-  --line: #30363d;
-  --line-2: #484f58;
+  --paper: #0d0d0d;
+  --surface: #181818;
+  --rail: #131313;
+  --ink: #f4f4f4;
+  --ink-2: #b8b8b8;
+  --ink-3: #8c8c8c;
+  --line: rgb(255 255 255 / 0.08);
+  --line-2: rgb(255 255 255 / 0.16);
   --blue: #4493f8;
-  --blue-soft: #1c232d;
-  --blue-line: #2f5f8f;
+  --blue-soft: rgb(255 255 255 / 0.085);
+  --blue-line: rgb(68 147 248 / 0.4);
   --gold: #d29922;
   --gold-soft: #3a2d12;
   --gold-line: #6b5220;

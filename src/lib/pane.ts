@@ -13,6 +13,7 @@ const TOKEN_MAP: Array<[string, string]> = [
   ['--ink-3', '--shell-ink-3'],
   ['--line', '--shell-border'],
   ['--line-2', '--shell-border-strong'],
+  ['--blue-soft', '--shell-selected'],
 ]
 
 /** Host tokens win for structure; local themes keep the accent palette. */
