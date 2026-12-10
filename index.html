@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="warm" data-mode="light">
+<html lang="zh-CN" data-theme="neutral" data-mode="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -7,6 +7,22 @@
     <meta name="theme-color" content="#ffffff" />
     <meta name="description" content="群渡：把值得留下的内容，稳妥编排并转发到微信群。" />
     <title>群渡 · GroupFerry</title>
+    <style>
+      html, body, #root { height: 100%; margin: 0; }
+      html { background: #f3f3f3; }
+      html[data-mode="dark"] { background: #0d0d0d; }
+    </style>
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var mode = params.get("mode");
+        var bg = params.get("bg") || "";
+        if (mode === "dark" || mode === "light") document.documentElement.dataset.mode = mode;
+        if (/^(#[0-9a-f]{3,8}|rgba?\(|hsla?\()/i.test(bg)) {
+          document.documentElement.style.background = bg;
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

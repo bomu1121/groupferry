@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { applyHostTheme, pane } from "./lib/pane";
+import "./styles/workbench-base.css";
 import "./styles/themes.css";
 import "./styles/base.css";
 import "./styles/shell.css";
@@ -17,7 +18,7 @@ createRoot(document.getElementById("root")!).render(
 );
 
 void pane.ready().then(applyHostTheme).catch(() => {
-  // Standalone `vite dev` has no host; the local warm palette stays.
+  // Standalone `vite dev` has no host; the local neutral palette stays.
 });
 pane.onTheme(applyHostTheme);
 
