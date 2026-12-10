@@ -42,14 +42,32 @@ def checker(size=44, dark=False):
 
 
 class GroupAvatarTests(unittest.TestCase):
-    def test_header_crop_is_anchored_after_the_list_split(self):
+    def test_row_avatar_box_sits_left_of_the_title(self):
         adapter = AvatarAdapter(checker())
-        self.assertEqual(adapter._chat_header_avatar_box(RECT), (414, 34, 458, 78))
+        item = {"x1": 248, "y1": 215}
+        self.assertEqual(adapter._session_avatar_box(item), (210, 207, 240, 237))
+
+    def test_row_avatar_box_follows_a_scaled_window(self):
+        adapter = AvatarAdapter(checker())
+        adapter._ui_scale = lambda: 1.25
+        item = {"x1": 310, "y1": 269}
+        self.assertEqual(adapter._session_avatar_box(item), (263, 259, 300, 296))
+
+    def test_title_crop_starts_at_the_list_split(self):
+        adapter = AvatarAdapter(checker())
+        left, right = adapter._header_box(RECT)
+        self.assertEqual((left, right), (408, 1050))
+
+    def test_title_crop_moves_with_a_dragged_session_list(self):
+        adapter = AvatarAdapter(checker())
+        adapter._split = 300
+        left, right = adapter._header_box(RECT)
+        self.assertEqual((left, right), (308, 1050))
 
     def test_blank_header_is_rejected(self):
         adapter = AvatarAdapter(Image.new("RGB", (44, 44), "white"))
         self.assertFalse(adapter._avatar_like(adapter.image))
-        self.assertIsNone(adapter._capture_group_avatar(RECT))
+        self.assertIsNone(adapter._capture_row_avatar({"x1": 248, "y1": 215}))
         self.assertTrue(
             any(item["action"] == "avatar.skipped" for item in adapter.actions())
         )
@@ -68,7 +86,7 @@ class GroupAvatarTests(unittest.TestCase):
 
     def test_capture_returns_payload_for_a_real_crop(self):
         adapter = AvatarAdapter(checker())
-        payload = adapter._capture_group_avatar(RECT)
+        payload = adapter._capture_row_avatar({"x1": 248, "y1": 215})
         self.assertIsNotNone(payload)
         image_base64, image_hash = payload
         self.assertTrue(image_base64)
@@ -76,7 +94,9 @@ class GroupAvatarTests(unittest.TestCase):
 
     def test_group_avatars_lists_cached_payloads(self):
         adapter = AvatarAdapter(checker())
-        adapter._group_avatars["测试群"] = adapter._capture_group_avatar(RECT)
+        adapter._group_avatars["测试群"] = adapter._capture_row_avatar(
+            {"x1": 248, "y1": 215}
+        )
         items = adapter.group_avatars()
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["name"], "测试群")

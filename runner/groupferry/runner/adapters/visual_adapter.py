@@ -34,6 +34,10 @@ _TIME_LIKE = re.compile(
     r"^(昨天|今天|前天|星期[一二三四五六日]|\d{1,2}:\d{2}|\d{4}/\d{1,2}/\d{1,2}|[(\uFF08]\d+[)\uFF09])$"
 )
 _GROUP_HEADER = re.compile(r"^(?P<name>.+?)\s*[(\uFF08]\s*(?P<count>\d+)\s*[)\uFF09]\s*$")
+_PICKER_ROW = re.compile(
+    r"^(?P<name>.+?)\s*[(\uFF08]\s*(?P<count>\d{1,5})\s*[)\uFF09]$"
+)
+_PICKER_COUNT = re.compile(r"^[(\uFF08]\s*(?P<count>\d{1,5})\s*[)\uFF09]$")
 _GROUP_PREVIEW = re.compile(
     r"^\[[^\]]{1,12}条\]|^[^:：]{1,32}[:：]|群里|群聊|加入了群|撤回了一条消息|拍了拍"
 )
@@ -42,6 +46,8 @@ _MERGE_ACTION_WORDS = ("合并转发", "合并", "转发")
 # bounded by the host's 3-minute sync timeout rather than by a hard row count.
 MAX_SCAN_GROUPS = 120
 MAX_SCAN_PAGES = 14
+PICKER_IDLE_PAGES = 2
+MAX_PICKER_PAGES = 30
 SCAN_BUDGET_SECONDS = 150.0
 SCAN_IDLE_PAGES = 2
 
@@ -85,7 +91,7 @@ _POPUP_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...], str], ...] = (
     ),
     (
         ("为了你的账号安全", "请重新登录"),
-        ("进入微信", "重新登录"),
+        ("进入微信", "重新登录", "我知道了", "知道了", "确定", "好的"),
         "relogin",
     ),
 )
@@ -264,7 +270,11 @@ class VisualAdapter:
         return max(found, key=lambda item: (item[1][2] - item[1][0]) * (item[1][3] - item[1][1]))
 
     def _enter_if_needed(self) -> bool:
-        """After a restart WeChat may sit on the account card. Click 进入微信."""
+        """After a restart WeChat may sit on the account card. Click 进入微信.
+
+        A forced-login notice can cover the card; its acknowledge button
+        swallows the 进入微信 click, so clear the notice before clicking.
+        """
         win32gui = self._win32gui
         candidates: list[tuple[int, tuple[int, int, int, int]]] = []
 
@@ -289,37 +299,49 @@ class VisualAdapter:
         except Exception:
             pass
         time.sleep(0.5)
+
+        def wait_for_main(timeout: float = 20.0) -> bool:
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                time.sleep(1.0)
+                found: list[int] = []
+
+                def visit_main(candidate: int, _extra: Any) -> bool:
+                    if win32gui.GetClassName(candidate) != "Qt51514QWindowIcon":
+                        return True
+                    if "微信" not in (win32gui.GetWindowText(candidate) or ""):
+                        return True
+                    current = win32gui.GetWindowRect(candidate)
+                    if current[2] - current[0] >= 700 and current[3] - current[1] >= 500:
+                        found.append(candidate)
+                    return True
+
+                win32gui.EnumWindows(visit_main, None)
+                if found:
+                    self._record("wechat.entered")
+                    return True
+            return False
+
         left, top, right, bottom = rect
-        image = self._grab((left, top + int((bottom - top) * 0.42), right, bottom))
-        items = self._ocr_items(
-            image,
-            origin=(left, top + int((bottom - top) * 0.42)),
-        )
+        box = (left, top + int((bottom - top) * 0.42), right, bottom)
+        items = self._ocr_items(self._grab(box), origin=(box[0], box[1]))
+        notice = self.dismiss_blocking_popup(rect, items, allow_escape=False)
+        if notice is not None:
+            self._record(
+                "wechat.enter_notice",
+                kind=notice.get("kind"),
+                via=notice.get("via"),
+            )
+            if str(notice.get("via")) in {"进入微信", "重新登录"}:
+                return wait_for_main()
+            time.sleep(0.8)
+            items = self._ocr_items(self._grab(box), origin=(box[0], box[1]))
         hits = [item for item in items if "进入微信" in _normalize(item["text"])]
         if not hits:
             return False
         self._click_item(hits[0])
         self._record("wechat.enter_clicked")
-        deadline = time.monotonic() + 15.0
-        while time.monotonic() < deadline:
-            time.sleep(1.0)
-            found: list[int] = []
-
-            def visit_main(candidate: int, _extra: Any) -> bool:
-                if win32gui.GetClassName(candidate) != "Qt51514QWindowIcon":
-                    return True
-                if "微信" not in (win32gui.GetWindowText(candidate) or ""):
-                    return True
-                current = win32gui.GetWindowRect(candidate)
-                if current[2] - current[0] >= 700 and current[3] - current[1] >= 500:
-                    found.append(candidate)
-                return True
-
-            win32gui.EnumWindows(visit_main, None)
-            if found:
-                self._record("wechat.entered")
-                return True
-        return False
+        return wait_for_main()
 
     def _activate(self) -> tuple[int, tuple[int, int, int, int]]:
         user32 = ctypes.windll.user32
@@ -363,7 +385,10 @@ class VisualAdapter:
     def _list_metrics(self, rect: tuple[int, int, int, int]) -> tuple[int, int, float]:
         left, _top, right, _bottom = rect
         scale = self._ui_scale()
-        return left + int(90 * scale), min(right, left + int(370 * scale)), scale
+        split = self._list_split(rect)
+        list_left = left + int(90 * scale)
+        list_right = max(list_left + int(40 * scale), split - int(6 * scale))
+        return list_left, min(right, list_right), scale
 
     @staticmethod
     def _key(vk: int, up: bool = False) -> None:
@@ -779,9 +804,14 @@ class VisualAdapter:
                     retry = True
                     break
                 if not is_main and "进入微信" in text and not qr_found:
-                    self._enter_if_needed()
-                    self._record("login.enter", hwnd=hwnd)
-                    return {"status": "logged_in", "message": "微信已登录，执行端可以继续领任务"}
+                    entered = self._enter_if_needed()
+                    self._record("login.enter", hwnd=hwnd, entered=entered)
+                    if entered:
+                        return {"status": "logged_in", "message": "微信已登录，执行端可以继续领任务"}
+                    return {
+                        "status": "waiting_agent",
+                        "message": "已点击「进入微信」，但主窗口还没有出现；请确认远端桌面已解锁",
+                    }
                 buffer = io.BytesIO()
                 image.save(buffer, format="PNG", optimize=True)
                 raw = buffer.getvalue()
@@ -967,15 +997,29 @@ class VisualAdapter:
             (int(height * 0.070), int(height * 0.140)),
         ]
 
+    def _header_box(self, rect: tuple[int, int, int, int]) -> tuple[int, int]:
+        """Return the x range of the chat title row.
+
+        The session list is user-draggable, so a fixed 380px offset from the
+        window edge sliced the first characters off long group names
+        ("你们是我带过最差的一届" came back as "带过最差的一届"). This WeChat
+        build also draws no avatar in the chat header, so leaving a 62px gap
+        for one cuts another four or five characters. Start just inside the
+        detected list split and leave room on the right for the menu buttons.
+        """
+        _left, _top, right, _bottom = rect
+        scale = self._ui_scale()
+        split = self._list_split(rect)
+        header_left = split + int(8 * scale)
+        header_right = max(header_left + 80, right - int(150 * scale))
+        return header_left, header_right
+
     def _header_match(
         self, rect: tuple[int, int, int, int], target: str
     ) -> tuple[str, float, str]:
         """Find the chat title that matches ``target`` in the header row(s)."""
-        left, top, right, bottom = rect
-        width = right - left
-        scale = self._ui_scale()
-        header_left = left + int(380 * scale)
-        header_right = max(header_left + 80, right - int(300 * scale))
+        _left, top, _right, _bottom = rect
+        header_left, header_right = self._header_box(rect)
         fallback = ("", 0.0, "")
         for y1, y2 in self._header_bands(rect):
             image = self._grab((header_left, top + y1, header_right, top + y2))
@@ -1025,10 +1069,8 @@ class VisualAdapter:
 
     def _chat_header_text(self, rect: tuple[int, int, int, int]) -> str:
         """Return the raw chat title, including a group's member count."""
-        left, top, right, _bottom = rect
-        scale = self._ui_scale()
-        header_left = left + int(380 * scale)
-        header_right = max(header_left + 80, right - int(300 * scale))
+        _left, top, _right, _bottom = rect
+        header_left, header_right = self._header_box(rect)
         y1, y2 = self._header_bands(rect)[0]
         box = (header_left, top + y1, header_right, top + y2)
         items = self._ocr_items(self._grab(box), origin=(box[0], box[1]))
@@ -2294,25 +2336,22 @@ class VisualAdapter:
                 candidates.append(item)
         return candidates
 
-    def _chat_header_avatar_box(
-        self, rect: tuple[int, int, int, int]
+    def _session_avatar_box(
+        self, item: dict[str, Any], size: int = 30
     ) -> tuple[int, int, int, int]:
-        """Return the crop around the group avatar in the chat header.
+        """Return the avatar square left of a list row's title text.
 
-        WeChat 4.2 draws a 36-40px rounded avatar immediately left of the
-        chat title. The header sits below the 32px window title bar, so a
-        fixed band anchored to the conversation split is stable across DPI as
-        long as it is scaled. The caller still validates the pixels.
+        WeChat 4.2 draws no avatar in the chat header; the only place a group
+        avatar exists is the row list (the session list and the 发起群聊
+        picker). The row avatar is a small rounded square ending a few pixels
+        before the title, so anchor the crop to the OCR box instead of a
+        fixed offset from the window edge.
         """
-        _left, top, _right, _bottom = rect
-        split = self._list_split(rect)
         scale = self._ui_scale()
-        return (
-            split + int(14 * scale),
-            top + int(34 * scale),
-            split + int(58 * scale),
-            top + int(78 * scale),
-        )
+        width = int(size * scale)
+        x2 = int(item["x1"]) - int(8 * scale)
+        y1 = int(item["y1"]) - int(8 * scale)
+        return (x2 - width, y1, x2, y1 + width)
 
     @staticmethod
     def _avatar_like(image) -> bool:
@@ -2341,11 +2380,11 @@ class VisualAdapter:
         digest = hashlib.sha256(raw).hexdigest()
         return base64.b64encode(raw).decode("ascii"), digest
 
-    def _capture_group_avatar(
-        self, rect: tuple[int, int, int, int]
+    def _capture_row_avatar(
+        self, item: dict[str, Any], size: int = 30
     ) -> tuple[str, str] | None:
         try:
-            image = self._grab(self._chat_header_avatar_box(rect))
+            image = self._grab(self._session_avatar_box(item, size))
         except Exception:
             return None
         if not self._avatar_like(image):
@@ -2360,30 +2399,160 @@ class VisualAdapter:
             for name, (image, digest) in self._group_avatars.items()
         ]
 
-    def list_groups(self) -> list[str]:
-        """Discover groups from the chat list without guessing from avatars.
+    @staticmethod
+    def _picker_rows(
+        items: list[dict[str, Any]],
+    ) -> list[tuple[str, int, dict[str, Any]]]:
+        """Parse "群名 (人数)" rows, including OCR that split off the count."""
+        rows: list[tuple[str, int, dict[str, Any]]] = []
+        counts: list[tuple[int, dict[str, Any]]] = []
+        for item in items:
+            text = str(item["text"]).strip()
+            match = _PICKER_ROW.match(text)
+            if match:
+                rows.append(
+                    (match.group("name").strip(), int(match.group("count")), item)
+                )
+                continue
+            count_match = _PICKER_COUNT.match(text)
+            if count_match:
+                counts.append((int(count_match.group("count")), item))
+        for count, item in counts:
+            middle = (item["y1"] + item["y2"]) / 2
+            same_row = [
+                other
+                for other in items
+                if other["x2"] <= item["x1"] + 4
+                and abs((other["y1"] + other["y2"]) / 2 - middle) <= 10
+                and len(str(other["text"]).strip()) >= 2
+            ]
+            if not same_row:
+                continue
+            name_item = max(same_row, key=lambda other: other["x2"])
+            rows.append((str(name_item["text"]).strip(), count, name_item))
+        return rows
 
-        WeChat 4.2 only puts groups explicitly saved to contacts under
-        通讯录/群聊. Unsaved groups still appear in 聊天, so scan the visible
-        session rows for group-like previews ("sender: message"), open each
-        candidate, and confirm the chat title ends in "(member count)".
-        """
-        hwnd, rect = self._activate()
-        self._settle_blocking_popup(rect)
+    def _park_cursor(self, rect: tuple[int, int, int, int], scale: float) -> None:
+        """Move the mouse off the list so WeChat hides its hover link."""
+        _left, _top, right, bottom = rect
+        ctypes.windll.user32.SetCursorPos(
+            int(right - 120 * scale), int(bottom - 150 * scale)
+        )
+
+    def _close_group_picker(self, rect: tuple[int, int, int, int]) -> None:
+        left, top, right, bottom = rect
+        scale = self._ui_scale()
+        box = (
+            left + int(20 * scale),
+            top + int(30 * scale),
+            right - int(8 * scale),
+            bottom - int(8 * scale),
+        )
+        for _ in range(3):
+            items = self._ocr_items(self._grab(box), origin=(box[0], box[1]))
+            cancel = next(
+                (item for item in items if str(item["text"]).strip() == "取消"),
+                None,
+            )
+            if cancel is None:
+                return
+            self._click_item(cancel)
+            time.sleep(0.8)
+
+    def _scan_group_picker(
+        self, rect: tuple[int, int, int, int]
+    ) -> tuple[list[str], bool]:
+        """Read 发起群聊 → 选择一个已有群, which lists every group."""
+        left, top, right, bottom = rect
+        scale = self._ui_scale()
+        split = self._list_split(rect)
+        self._combo(_VK_CONTROL, 0x31)
+        time.sleep(0.8)
+        self._click(split - int(30 * scale), top + int(57 * scale))
+        time.sleep(0.9)
+        menu_box = (
+            split - int(320 * scale),
+            top + int(30 * scale),
+            right - int(10 * scale),
+            top + int(320 * scale),
+        )
+        items = self._ocr_items(self._grab(menu_box), origin=(menu_box[0], menu_box[1]))
+        entry = next((i for i in items if "发起群聊" in str(i["text"])), None)
+        if entry is None:
+            raise AdapterError("没有找到「发起群聊」菜单")
+        self._click_item(entry)
+        time.sleep(1.4)
+        dialog = (
+            left + int(24 * scale),
+            top + int(34 * scale),
+            right - int(8 * scale),
+            bottom - int(8 * scale),
+        )
+        items = self._ocr_items(self._grab(dialog), origin=(dialog[0], dialog[1]))
+        entry = next((i for i in items if "选择一个已有群" in str(i["text"])), None)
+        if entry is None:
+            raise AdapterError("没有找到「选择一个已有群」")
+        self._click_item(entry)
+        time.sleep(1.6)
+
+        names: list[str] = []
+        seen: set[str] = set()
+        idle = 0
+        complete = False
+        started = time.monotonic()
+        for page in range(MAX_PICKER_PAGES):
+            self._park_cursor(rect, scale)
+            time.sleep(0.2)
+            items = self._ocr_items(self._grab(dialog), origin=(dialog[0], dialog[1]))
+            added = 0
+            for name, count, item in self._picker_rows(items):
+                if count < 2 or len(name) < 2 or name == "群聊":
+                    self._record("groups.rejected_picker", name=name, count=count)
+                    continue
+                key = _normalize(name)
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                names.append(name)
+                avatar = self._capture_row_avatar(item)
+                if avatar is not None:
+                    self._group_avatars[name] = avatar
+                added += 1
+                if len(names) >= MAX_SCAN_GROUPS:
+                    break
+            idle = 0 if added else idle + 1
+            self._record(
+                "groups.scan",
+                page=page + 1,
+                source="picker",
+                added=added,
+                found=len(names),
+                idle=idle,
+            )
+            if len(names) >= MAX_SCAN_GROUPS or idle >= PICKER_IDLE_PAGES:
+                complete = True
+                break
+            if time.monotonic() - started >= SCAN_BUDGET_SECONDS:
+                break
+            if page + 1 >= MAX_PICKER_PAGES:
+                break
+            self._wheel(left + int(230 * scale), top + int(380 * scale), 10)
+            time.sleep(0.8)
+        self._close_group_picker(rect)
+        return names, complete
+
+    def _scan_session_groups(self, rect: tuple[int, int, int, int]) -> list[str]:
+        """Fallback: open every group-like row in the recent session list."""
         left, top, right, bottom = rect
         width, height = right - left, bottom - top
         scale = self._ui_scale()
         list_x = left + int(200 * scale)
-
-        # Switch to the chat page and remember where the person left off.
         self._click(left + int(62 * scale), top + int(height * 0.177))
         time.sleep(0.8)
         self._wheel(list_x, top + int(height * 0.45), -20)
         time.sleep(0.8)
-
         groups: list[str] = []
         seen_previews: set[str] = set()
-        self._group_avatars = {}
         started = time.monotonic()
         idle_pages = 0
         for page in range(MAX_SCAN_PAGES):
@@ -2391,30 +2560,19 @@ class VisualAdapter:
             items = self._ocr_items(image, origin=(left, top))
             candidates = self._group_candidates(items, rect)
             new_candidates = 0
-            found_before = len(groups)
             for item in candidates:
                 key = _normalize(str(item["text"]))
-                if not key:
-                    continue
-                if key in seen_previews:
-                    # Two groups can share an identical preview line; the row
-                    # carries nothing else to tell them apart before opening.
-                    self._record("groups.duplicate_preview", text=key)
+                if not key or key in seen_previews:
                     continue
                 seen_previews.add(key)
                 new_candidates += 1
-                center_x = int((item["x1"] + item["x2"]) / 2)
-                center_y = int((item["y1"] + item["y2"]) / 2)
-                self._click(center_x, center_y)
+                self._click_item(item)
                 time.sleep(0.8 + random.random() * 0.2)
                 header = self._chat_header_text(rect)
                 name = self._group_name_from_header(header)
                 if name:
                     if name not in groups:
                         groups.append(name)
-                        avatar = self._capture_group_avatar(rect)
-                        if avatar is not None:
-                            self._group_avatars[name] = avatar
                     self._record("groups.found", name=name, header=header)
                 elif header:
                     self._record("groups.rejected", header=header)
@@ -2422,11 +2580,7 @@ class VisualAdapter:
                     break
                 if time.monotonic() - started >= SCAN_BUDGET_SECONDS:
                     break
-            idle_pages = (
-                0
-                if new_candidates or len(groups) > found_before
-                else idle_pages + 1
-            )
+            idle_pages = 0 if new_candidates else idle_pages + 1
             stop = scan_stop_reason(
                 page, len(groups), idle_pages, time.monotonic() - started
             )
@@ -2441,12 +2595,38 @@ class VisualAdapter:
                 break
             self._wheel(list_x, top + int(height * 0.45), 5)
             time.sleep(0.75)
-
         self._wheel(list_x, top + int(height * 0.45), -20)
+        return groups
+
+    def list_groups(self) -> list[str]:
+        """Enumerate every group the account is in.
+
+        The session list only holds recently active chats, so an account with
+        dozens of groups would report three or four. WeChat's
+        发起群聊 → 选择一个已有群 dialog lists every group and draws its
+        avatar, so read that dialog first and keep the session scan as a
+        fallback for older builds.
+        """
+        hwnd, rect = self._activate()
+        self._settle_blocking_popup(rect)
+        self._group_avatars = {}
+        self.groups_complete = False
+        groups: list[str] = []
+        complete = False
+        try:
+            groups, complete = self._scan_group_picker(rect)
+        except Exception as exc:
+            self._record("groups.picker_failed", error=str(exc))
+            self._close_group_picker(rect)
+        if groups:
+            self.groups_complete = complete
+        else:
+            groups = self._scan_session_groups(rect)
         self._record(
             "groups.synced",
             count=len(groups),
             names=groups,
+            complete=self.groups_complete,
             hwnd=hwnd,
         )
         return groups

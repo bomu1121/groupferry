@@ -63,6 +63,19 @@ class PopupDismissTests(unittest.TestCase):
             any(item["action"] == "popup.relogin" for item in adapter.actions())
         )
 
+    def test_relogin_notice_acknowledges_before_entering(self):
+        adapter = FakeAdapter(
+            [
+                box("为了你的账号安全，请重新登录", 250, 300, 750, 340),
+                box("进入微信", 450, 500, 550, 540),
+                box("我知道了", 450, 420, 550, 460),
+            ]
+        )
+        result = adapter.dismiss_blocking_popup(RECT)
+        self.assertEqual(result["kind"], "relogin")
+        self.assertEqual(result["via"], "我知道了")
+        self.assertEqual(len(adapter.clicks), 1)
+
     def test_destructive_label_is_never_clicked(self):
         adapter = FakeAdapter(
             [

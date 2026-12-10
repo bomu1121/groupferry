@@ -172,6 +172,7 @@ class RunnerClient:
         agent_id: str,
         error: str = "",
         avatars: list[dict[str, str]] | None = None,
+        complete: bool = False,
     ) -> dict[str, Any]:
         return self._request(
             "POST",
@@ -181,6 +182,7 @@ class RunnerClient:
                 "avatars": avatars or [],
                 "agent_id": agent_id,
                 "error": error,
+                "complete": complete,
             },
         )
 

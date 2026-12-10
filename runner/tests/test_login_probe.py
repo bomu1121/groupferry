@@ -8,12 +8,22 @@ from groupferry.runner.adapters.visual_adapter import VisualAdapter
 
 
 class FakeAdapter(VisualAdapter):
-    def __init__(self, texts=None, *, qr_found=False, mains=None, cards=None, blank=False):
+    def __init__(
+        self,
+        texts=None,
+        *,
+        qr_found=False,
+        mains=None,
+        cards=None,
+        blank=False,
+        enter=True,
+    ):
         self.texts = list(texts or [])
         self.qr_found = qr_found
         self.mains = list(mains or [])
         self.cards = None if cards is None else list(cards)
         self.blank = blank
+        self.enter_result = enter
         self._actions = []
         self._hwnd = 0
         self._login_refresh_at = 0.0
@@ -73,7 +83,7 @@ class FakeAdapter(VisualAdapter):
 
     def _enter_if_needed(self):
         self._record("test.enter_clicked")
-        return True
+        return self.enter_result
 
     def _launch_wechat(self):
         return False
@@ -104,6 +114,17 @@ class LoginProbeTests(unittest.TestCase):
         result = adapter.login_probe()
         self.assertEqual(result["status"], "logged_in")
         self.assertFalse(any(item["action"] == "test.enter_clicked" for item in adapter.actions()))
+
+    def test_failed_enter_is_not_reported_as_logged_in(self):
+        adapter = FakeAdapter(
+            ["进入微信"],
+            cards=[(2, (100, 100, 520, 740))],
+            enter=False,
+        )
+        result = adapter.login_probe()
+        self.assertEqual(result["status"], "waiting_agent")
+        self.assertIn("主窗口", result["message"])
+        self.assertTrue(any(item["action"] == "test.enter_clicked" for item in adapter.actions()))
 
     def test_expired_card_refreshes_then_uploads_new_qr(self):
         adapter = FakeAdapter(["二维码已失效，点击刷新", "请使用手机微信扫码登录"], qr_found=True)

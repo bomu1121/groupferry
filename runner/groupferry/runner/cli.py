@@ -329,9 +329,13 @@ class Runner:
             except Exception as exc:
                 log(f"群头像读取失败，只同步群名：{exc}")
                 avatars = []
-        log(f"群同步完成，共 {len(self.groups)} 个群，{len(avatars)} 个头像")
+        complete = bool(getattr(self.adapter, "groups_complete", False))
+        suffix = "（完整列表）" if complete else ""
+        log(f"群同步完成，共 {len(self.groups)} 个群，{len(avatars)} 个头像{suffix}")
         try:
-            self.client.groups_report(self.groups, self.agent_id, avatars=avatars)
+            self.client.groups_report(
+                self.groups, self.agent_id, avatars=avatars, complete=complete
+            )
         except RunnerClientError as exc:
             log(f"群同步结果回传失败：{exc}")
             return
