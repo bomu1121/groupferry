@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
+from .agent_login import AgentLoginError, DshLoginAgent
 from .adapters.base import AdapterError, SendAdapter
 from .adapters.simulated import SimulatedAdapter
 from .client import FatalRunnerError, RunnerClient, RunnerClientError
@@ -114,6 +115,22 @@ class Runner:
         self._login_signature = ""
         self._login_checked_at = 0.0
         self._login_last_upload_at = 0.0
+        self.agent_login = DshLoginAgent.from_env() if mode == "live" else None
+        self._login_requested = threading.Event()
+        self._login_watch_stop = threading.Event()
+        self._login_watch_thread: threading.Thread | None = None
+        self._login_watch_client: RunnerClient | None = None
+        self._login_lock = threading.Lock()
+        # Set while a scan/send owns the desktop.  The login watch thread
+        # waits for it before handing the desktop to the remote agent.
+        self._desktop_busy = threading.Event()
+        # A failing desktop agent is slow and touches the physical session.
+        # Retry at most twice per host login session, then stay on the
+        # deterministic probe instead of restarting it every 1.2 seconds.
+        self._agent_session = ""
+        self._agent_attempts = 0
+        self._agent_last_error = ""
+        self._login_ambiguous_since = 0.0
         # Groups are refreshed on demand from the controller. The scan is
         # expensive and touches the chat list, so it never runs on a timer.
         self.groups: list[str] = []
@@ -177,9 +194,51 @@ class Runner:
         )
         self._heartbeat_thread.start()
 
+    def _start_login_watch_thread(self) -> None:
+        """Notice a login request even while harvesting is blocking the loop."""
+        if self._login_watch_thread and self._login_watch_thread.is_alive():
+            return
+        self._login_watch_client = RunnerClient(
+            self.server, self.token, relay=self.client.relay
+        )
+
+        def watch() -> None:
+            client = self._login_watch_client
+            if client is None:
+                return
+            while not self._login_watch_stop.wait(1.5):
+                try:
+                    pending = client.login_pending()
+                except Exception:
+                    continue
+                if not pending.get("requested"):
+                    self._login_requested.clear()
+                    continue
+                self._login_requested.set()
+                # An in-flight group scan checks this flag between clicks.
+                # Give it a moment to close its picker so the login card is
+                # not competing with a scan for the foreground.
+                for _ in range(24):
+                    if not self._desktop_busy.is_set():
+                        break
+                    time.sleep(0.25)
+                try:
+                    self.login_tick(pending)
+                except Exception as exc:
+                    if self.verbose:
+                        log(f"登录请求处理失败：{exc}")
+
+        self._login_watch_thread = threading.Thread(
+            target=watch,
+            name="groupferry-login-watch",
+            daemon=True,
+        )
+        self._login_watch_thread.start()
+
     def run(self) -> int:
         log(f"执行端 {self.name} 已启动，模式：{self.mode}，控制台：{self.server}")
         self._start_heartbeat_thread()
+        self._start_login_watch_thread()
         empty_claims = 0
         while True:
             try:
@@ -210,30 +269,42 @@ class Runner:
                 log("执行端已停止")
                 return 0
 
-    def login_tick(self) -> bool:
+    def login_tick(self, pending: dict[str, Any] | None = None) -> bool:
+        """Serialize login work between the main loop and the watch thread."""
+        if not self._login_lock.acquire(blocking=False):
+            return bool(self._login_session)
+        try:
+            return self._login_tick_locked(pending)
+        finally:
+            self._login_lock.release()
+
+    def _login_tick_locked(self, pending: dict[str, Any] | None = None) -> bool:
         """Capture a QR/login state only while the host asks for it."""
         now = time.monotonic()
         if now - self._login_checked_at < 1.2:
             return bool(self._login_session)
         self._login_checked_at = now
-        try:
-            pending = self.client.login_pending()
-        except FatalRunnerError:
-            raise
-        except RunnerClientError as exc:
-            if self.verbose:
-                log(f"登录请求检查跳过：{exc}")
-            return False
+        if pending is None:
+            try:
+                pending = self.client.login_pending()
+            except FatalRunnerError:
+                raise
+            except RunnerClientError as exc:
+                if self.verbose:
+                    log(f"登录请求检查跳过：{exc}")
+                return False
         if not pending.get("requested"):
             self._login_session = ""
             self._login_status = ""
             self._login_hash = ""
             self._login_signature = ""
             self._login_last_upload_at = 0.0
+            self._login_ambiguous_since = 0.0
             return False
         session_id = str(pending.get("session_id") or "")
         if not session_id:
             return False
+        self._login_requested.set()
         if not hasattr(self.adapter, "login_probe"):
             self.client.login_update(
                 session_id,
@@ -244,19 +315,114 @@ class Runner:
             self._login_session = ""
             return False
         self._login_session = session_id
-        try:
-            probe = self.adapter.login_probe()
-        except Exception as exc:
-            log(f"登录窗口探测失败：{exc}")
-            self.client.login_update(
-                session_id,
-                "failed",
-                f"登录窗口探测失败：{exc}",
-                agent_id=self.agent_id,
+        if session_id != self._agent_session:
+            self._agent_session = session_id
+            self._agent_attempts = 0
+            self._agent_last_error = ""
+            self._login_status = ""
+            self._login_hash = ""
+            self._login_signature = ""
+            self._login_last_upload_at = 0.0
+            self._login_ambiguous_since = 0.0
+        agent_probe = False
+        probe: dict[str, Any] = {}
+        status = ""
+        # The remote DSH agent is the actor that owns this desktop.  A new
+        # login request is handed to it before any deterministic probing, so
+        # the agent (not the runner) decides how to clear the login card.
+        # The probe remains the fallback if the agent cannot answer, and the
+        # cheap status poll for every following tick.
+        if self.agent_login is not None and self._agent_attempts == 0:
+            self._agent_attempts += 1
+            log(
+                f"登录请求交给远端 agent 取码"
+                f"（第 {self._agent_attempts}/2 次，主路径）"
             )
-            self._login_session = ""
-            return False
-        status = str(probe.get("status") or "failed")
+            try:
+                agent_result = self.agent_login.capture(session_id)
+                if agent_result:
+                    probe = agent_result
+                    status = str(probe.get("status") or "failed")
+                    agent_probe = True
+            except AgentLoginError as exc:
+                self._agent_last_error = str(exc)
+                log(f"远端 agent 取码失败，回退确定性探测：{exc}")
+            except Exception as exc:
+                self._agent_last_error = str(exc)
+                log(f"远端 agent 取码异常，回退确定性探测：{exc}")
+        if not probe:
+            try:
+                probe = self.adapter.login_probe()
+            except Exception as exc:
+                log(f"登录窗口探测失败：{exc}")
+                self.client.login_update(
+                    session_id,
+                    "failed",
+                    f"登录窗口探测失败：{exc}",
+                    agent_id=self.agent_id,
+                )
+                self._login_session = ""
+                return False
+            status = str(probe.get("status") or "failed")
+        elif agent_probe and status in {"waiting_agent", "failed", "expired"}:
+            # The agent could not produce a usable card.  Let the cheap
+            # deterministic probe try before spending another agent turn.
+            try:
+                fallback = self.adapter.login_probe()
+            except Exception as exc:
+                log(f"登录窗口探测失败：{exc}")
+            else:
+                fallback_status = str(fallback.get("status") or "failed")
+                if fallback_status in {"qr_ready", "scanned", "logged_in"}:
+                    probe = fallback
+                    status = fallback_status
+                    agent_probe = False
+
+        ambiguous = status in {"waiting_agent", "failed", "expired"}
+        if ambiguous:
+            if self._login_ambiguous_since == 0:
+                self._login_ambiguous_since = now
+        else:
+            self._login_ambiguous_since = 0
+
+        # A live QR must not be replaced by a transient "waiting" probe while
+        # the user is scanning.  Keep the host's image and retry the agent only
+        # when the ambiguous desktop state persists.
+        keep_live_qr = (
+            status in {"waiting_agent", "failed"}
+            and self._login_status in {"qr_ready", "scanned"}
+        )
+        if (
+            keep_live_qr
+            and self._login_ambiguous_since
+            and self.agent_login is not None
+            and self._agent_attempts < 2
+            and now - self._login_ambiguous_since >= 25
+        ):
+            self._agent_attempts += 1
+            log(
+                f"登录状态持续不明确，再次交给远端 agent 取码"
+                f"（第 {self._agent_attempts}/2 次，session={session_id}）"
+            )
+            try:
+                agent_result = self.agent_login.capture(session_id)
+                if agent_result:
+                    candidate = str(agent_result.get("status") or "failed")
+                    if candidate not in {"waiting_agent", "failed"}:
+                        probe = agent_result
+                        status = candidate
+                        agent_probe = True
+                        self._login_ambiguous_since = 0
+            except AgentLoginError as exc:
+                self._agent_last_error = str(exc)
+                log(f"远端 agent 取码失败：{exc}")
+            except Exception as exc:
+                self._agent_last_error = str(exc)
+                log(f"远端 agent 取码异常：{exc}")
+        if keep_live_qr and status in {"waiting_agent", "failed"}:
+            if self.verbose:
+                log(f"保留已展示的二维码（probe={status}），继续等待扫码/确认")
+            return True
         image_hash = str(probe.get("image_hash") or "")
         signature = f"{status}|{image_hash}"
         changed = signature != self._login_signature
@@ -281,20 +447,26 @@ class Runner:
             self._login_status = status
             self._login_hash = image_hash
             self._login_signature = signature
-            log(f"登录状态：{status} — {probe.get('message') or ''}")
+            source = "agent" if agent_probe else "probe"
+            log(f"登录状态（{source}）：{status} — {probe.get('message') or ''}")
             remote = (result or {}).get("login") or {}
             remote_status = str(remote.get("status") or "")
+            if remote_status and remote_status != status:
+                log(f"宿主登录状态为 {remote_status}（本地上报 {status}）")
             if remote_status in {"expired", "failed", "logged_in", "cancelled"} and remote_status != status:
                 log(f"登录会话已由宿主结束：{remote_status}")
                 self._login_session = ""
                 return False
         if status in {"logged_in", "expired", "failed"}:
             self._login_session = ""
+            self._login_requested.clear()
             return False
         return True
 
     def groups_tick(self) -> None:
         """Scan groups only when the host explicitly asks for it."""
+        if self._login_requested.is_set():
+            return
         if self.mode != "live" or not hasattr(self.adapter, "list_groups"):
             return
         now = time.monotonic()
@@ -312,8 +484,14 @@ class Runner:
         if not pending.get("requested"):
             return
         log("收到群同步请求，开始扫描微信会话")
+        self._desktop_busy.set()
         try:
-            names = self.adapter.list_groups()
+            try:
+                names = self.adapter.list_groups(
+                    should_stop=self._login_requested.is_set
+                )
+            except TypeError:
+                names = self.adapter.list_groups()
         except Exception as exc:
             log(f"群同步失败：{exc}")
             try:
@@ -321,14 +499,22 @@ class Runner:
             except RunnerClientError as report_error:
                 log(f"群同步失败结果回传失败：{report_error}")
             return
+        finally:
+            self._desktop_busy.clear()
+        if getattr(self.adapter, "groups_interrupted", False):
+            log("巡群已中断：收到登录请求")
+            return
         self.groups = list(names)
         avatars = []
-        if hasattr(self.adapter, "group_avatars"):
+        if hasattr(self.adapter, "group_avatars") and not self._login_requested.is_set():
+            self._desktop_busy.set()
             try:
                 avatars = self.adapter.group_avatars()
             except Exception as exc:
                 log(f"群头像读取失败，只同步群名：{exc}")
                 avatars = []
+            finally:
+                self._desktop_busy.clear()
         complete = bool(getattr(self.adapter, "groups_complete", False))
         suffix = "（完整列表）" if complete else ""
         log(f"群同步完成，共 {len(self.groups)} 个群，{len(avatars)} 个头像{suffix}")
@@ -343,6 +529,8 @@ class Runner:
 
     def harvest_tick(self) -> None:
         """Ask the console which watched groups are due, then collect images."""
+        if self._login_requested.is_set():
+            return
         if self.mode != "live" or not getattr(self.adapter, "supports_harvest", False):
             return
         now = time.monotonic()
@@ -373,7 +561,13 @@ class Runner:
         found = 0
         try:
             self.heartbeat(force=True)
-            result = self.adapter.harvest_images(name, limit=4)
+            self._desktop_busy.set()
+            try:
+                result = self.adapter.harvest_images(
+                    name, limit=4, should_stop=self._login_requested.is_set
+                )
+            finally:
+                self._desktop_busy.clear()
             workdir = result.get("workdir")
             shots = result.get("shots") or []
             for shot in shots:

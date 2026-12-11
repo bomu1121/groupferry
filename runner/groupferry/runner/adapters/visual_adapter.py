@@ -122,6 +122,18 @@ def _normalize(value: str) -> str:
     return text
 
 
+def _is_wechat_title(title: str) -> bool:
+    """Accept both the Chinese and English window titles.
+
+    WeChat 4.x on some installs titles the login card `Weixin` while the
+    floating chat windows keep `微信`.  A title check that only accepts
+    `微信`/`WeChat` therefore misses the real login card and probes the
+    chat overlay instead.
+    """
+    lowered = (title or "").lower()
+    return "微信" in (title or "") or "wechat" in lowered or "weixin" in lowered
+
+
 def _enable_dpi_awareness() -> None:
     """Make window rectangles and screen grabs use physical pixels.
 
@@ -217,6 +229,7 @@ class VisualAdapter:
         self._login_refresh_at = 0.0
         self._login_restore_at = 0.0
         self._group_avatars: dict[str, tuple[str, str]] = {}
+        self.groups_interrupted = False
         self._login_process_checked_at = 0.0
         self._login_process_running = False
 
@@ -253,7 +266,7 @@ class VisualAdapter:
             if class_name != "WeChatMainWndForPC" and not class_name.startswith("Qt"):
                 return True
             title = win32gui.GetWindowText(hwnd) or ""
-            if "微信" not in title and "WeChat" not in title:
+            if not _is_wechat_title(title):
                 return True
             rect = self._normal_window_rect(hwnd, win32gui.GetWindowRect(hwnd))
             width, height = rect[2] - rect[0], rect[3] - rect[1]
@@ -521,37 +534,74 @@ class VisualAdapter:
         except Exception:
             return False, True
 
+    def _foreground_hwnd(self) -> int:
+        """Root window that currently owns the user's focus.
+
+        After a successful scan WeChat can leave the old login card visible
+        behind the newly opened chat window.  Card-first probing then keeps
+        returning the stale QR forever.  The foreground root distinguishes
+        "login card is still the active surface" from "the user is already in
+        the chat window and the card is just a leftover".
+        """
+        try:
+            win32gui = self._win32gui
+            hwnd = int(win32gui.GetForegroundWindow() or 0)
+            if not hwnd:
+                return 0
+            try:
+                root = int(win32gui.GetAncestor(hwnd, 2) or hwnd)
+            except Exception:
+                root = hwnd
+            return root
+        except Exception:
+            return 0
+
     def _login_windows(self) -> tuple[list[tuple[int, tuple[int, int, int, int]]], list[tuple[int, tuple[int, int, int, int]]]]:
         win32gui = self._win32gui
         mains: list[tuple[int, tuple[int, int, int, int]]] = []
         cards: list[tuple[int, tuple[int, int, int, int]]] = []
+        tool_cards: list[tuple[int, tuple[int, int, int, int]]] = []
 
         def visit(hwnd: int, _extra: Any) -> bool:
-            title = win32gui.GetWindowText(hwnd) or ""
-            if "微信" not in title and "WeChat" not in title:
-                return True
-            class_name = win32gui.GetClassName(hwnd) or ""
-            # WeChat 4.x uses Qt windows, but the class name is not a stable
-            # contract across versions. Title + size + QR evidence is the real
-            # gate; only exclude embedded browser shells we know are not the
-            # WeChat desktop window.
-            if class_name.startswith("Chrome_WidgetWin"):
-                return True
-            rect = self._normal_window_rect(hwnd, win32gui.GetWindowRect(hwnd))
-            width, height = rect[2] - rect[0], rect[3] - rect[1]
-            if width <= 0 or height <= 0:
-                return True
-            # The logged-in chat window is landscape; the QR login card is
-            # portrait. Size alone would confuse a scaled login window with a
-            # main window, so keep the aspect ratio in the decision.
-            if width >= 480 and height >= 360 and width >= height * 1.15:
-                mains.append((hwnd, rect))
-            elif 220 <= width <= 1100 and 260 <= height <= 1400:
-                cards.append((hwnd, rect))
+            # WeChat destroys and recreates Qt windows while the login card
+            # refreshes.  A handle can disappear between EnumWindows and the
+            # rect query; skip it instead of aborting the whole probe.
+            try:
+                title = win32gui.GetWindowText(hwnd) or ""
+                if not _is_wechat_title(title):
+                    return True
+                class_name = win32gui.GetClassName(hwnd) or ""
+                # WeChat 4.x uses Qt windows, but the class name is not a
+                # stable contract across versions. Title + size + QR evidence
+                # is the real gate; only exclude embedded browser shells we
+                # know are not the WeChat desktop window.
+                if class_name.startswith("Chrome_WidgetWin"):
+                    return True
+                rect = self._normal_window_rect(hwnd, win32gui.GetWindowRect(hwnd))
+                width, height = rect[2] - rect[0], rect[3] - rect[1]
+                if width <= 0 or height <= 0:
+                    return True
+                # The logged-in chat window is landscape; the QR login card is
+                # portrait. Size alone would confuse a scaled login window
+                # with a main window, so keep the aspect ratio in the
+                # decision.
+                if width >= 480 and height >= 360 and width >= height * 1.15:
+                    mains.append((hwnd, rect))
+                elif 220 <= width <= 1100 and 260 <= height <= 1400:
+                    # The real QR card is a normal QWindowIcon. Date pickers
+                    # and menu popups use QWindowToolSaveBits and are often
+                    # larger; try the normal card first so the probe does not
+                    # spend its two candidate slots on a calendar.
+                    if "ToolSaveBits" in class_name:
+                        tool_cards.append((hwnd, rect))
+                    else:
+                        cards.append((hwnd, rect))
+            except Exception:
+                pass
             return True
 
         win32gui.EnumWindows(visit, None)
-        return mains, cards
+        return mains, cards + tool_cards
 
     def _restore_wechat_windows(self) -> bool:
         """Bring an existing hidden/minimized WeChat window back to the desktop.
@@ -571,7 +621,7 @@ class VisualAdapter:
         def visit(hwnd: int, _extra: Any) -> bool:
             nonlocal restored
             title = win32gui.GetWindowText(hwnd) or ""
-            if "微信" not in title and "WeChat" not in title:
+            if not _is_wechat_title(title):
                 return True
             class_name = win32gui.GetClassName(hwnd) or ""
             if class_name not in {"Qt51514QWindowIcon", "WeChatMainWndForPC"} and not class_name.startswith("Qt"):
@@ -737,23 +787,47 @@ class VisualAdapter:
             # visible mains. On a main window only a real QR makes us treat it
             # as a login card; OCR text on a chat window is not trustworthy
             # enough to click anything.
-            candidates = [(hwnd, rect, False) for hwnd, rect in cards]
-            candidates += [(hwnd, rect, True) for hwnd, rect in mains]
-            candidates.sort(
-                key=lambda item: (
-                    item[2],
-                    -((item[1][2] - item[1][0]) * (item[1][3] - item[1][1])),
+            foreground = self._foreground_hwnd()
+            foreground_main = any(hwnd == foreground for hwnd, _rect in mains)
+            card_items = [(hwnd, rect, False) for hwnd, rect in cards]
+            main_items = [(hwnd, rect, True) for hwnd, rect in mains]
+
+            def by_area(items):
+                return sorted(
+                    items,
+                    key=lambda item: -(
+                        (item[1][2] - item[1][0]) * (item[1][3] - item[1][1])
+                    ),
                 )
-            )
+
+            # A visible, foreground main window means the user is already in
+            # WeChat; a card that happens to remain on screen is stale.  If
+            # the login card is foreground (or win32 cannot tell us), keep the
+            # old card-first behaviour so the QR is not mistaken for a chat
+            # window during login.
+            if foreground_main:
+                candidates = by_area(main_items) + by_area(card_items)
+            else:
+                candidates = by_area(card_items) + by_area(main_items)
             saw_card = False
             blank_card = False
             retry = False
+            lost_window = False
             for hwnd, _rect, is_main in candidates[:2]:
-                iconic, visible = self._window_state(hwnd)
-                if iconic or not visible:
-                    self._focus_login_window(hwnd)
-                box = self._client_box(hwnd)
-                image = self._grab(box)
+                try:
+                    iconic, visible = self._window_state(hwnd)
+                    if iconic or not visible:
+                        self._focus_login_window(hwnd)
+                    box = self._client_box(hwnd)
+                    image = self._grab(box)
+                except Exception as exc:
+                    lost_window = True
+                    self._record(
+                        "login.window_lost",
+                        hwnd=hwnd,
+                        error=str(exc)[:200],
+                    )
+                    continue
                 if self._login_image_blank(image):
                     self._record("login.blank", hwnd=hwnd)
                     if is_main:
@@ -827,7 +901,15 @@ class VisualAdapter:
                     message = "二维码已失效，请重新获取"
                 elif any(
                     word in text
-                    for word in ("已扫码", "扫描成功", "请在手机", "确认登录", "手机上确认")
+                    for word in (
+                        "已扫码",
+                        "扫描成功",
+                        "请在手机",
+                        "确认登录",
+                        "手机上确认",
+                        "需在手机上完成",
+                        "请在手机上完成",
+                    )
                 ):
                     status = "scanned"
                     message = "已扫码，请在手机上确认登录"
@@ -847,6 +929,11 @@ class VisualAdapter:
                     "height": image.height,
                 }
             if retry:
+                continue
+            if lost_window and attempt < 2:
+                # A Qt window disappeared mid-probe (usually the login card
+                # refreshing). Re-enumerate rather than reporting a stale
+                # main-window guess from the previous list.
                 continue
             if blank_card and not mains:
                 return {
@@ -884,7 +971,24 @@ class VisualAdapter:
     def _login_card_like(text: str) -> bool:
         return any(
             word in text
-            for word in ("扫码登录", "扫码", "微信登录", "二维码", "手机微信", "进入微信")
+            for word in (
+                "扫码登录",
+                "扫码",
+                "微信登录",
+                "二维码",
+                "手机微信",
+                "进入微信",
+                # After a successful scan the QR is replaced by a phone
+                # confirmation hint.  Treat it as a login card; otherwise the
+                # probe reports "not a login card" and never reaches the
+                # scanned branch below.
+                "需在手机上完成",
+                "请在手机上完成",
+                "已扫码",
+                "扫描成功",
+                "确认登录",
+                "手机上确认",
+            )
         )
 
     def _refresh_login_card(self, items: list[dict[str, Any]]) -> bool:
@@ -1633,7 +1737,11 @@ class VisualAdapter:
         return text.strip()[:24]
 
     def harvest_images(
-        self, group: str, limit: int = 4, screens: int = 4
+        self,
+        group: str,
+        limit: int = 4,
+        screens: int = 4,
+        should_stop=None,
     ) -> dict[str, Any]:
         """Open one watched group and collect up to ``limit`` pictures.
 
@@ -1673,7 +1781,12 @@ class VisualAdapter:
                 pane[1] + (pane[3] - pane[1]) // 2,
             )
             previous = None
+            interrupted = False
             for screen in range(max(1, screens)):
+                if should_stop is not None and should_stop():
+                    self._record("harvest.interrupted", group=group, screen=screen)
+                    interrupted = True
+                    break
                 if len(shots) >= limit:
                     break
                 pane_image = self._grab(pane)
@@ -1731,6 +1844,10 @@ class VisualAdapter:
                     marked.save(workdir / f"bubbles-{screen}.png")
 
                 for bubble, sender in candidates:
+                    if should_stop is not None and should_stop():
+                        self._record("harvest.interrupted", group=group, screen=screen)
+                        interrupted = True
+                        break
                     if len(shots) >= limit:
                         break
                     self._activate()
@@ -1797,7 +1914,11 @@ class VisualAdapter:
                 if len(shots) < limit and screen + 1 < screens:
                     self._wheel(pane_center[0], pane_center[1], -5)
                     time.sleep(0.9)
-            return {"workdir": str(workdir), "shots": shots}
+            return {
+                "workdir": str(workdir),
+                "shots": shots,
+                "interrupted": interrupted,
+            }
         except Exception:
             shutil.rmtree(str(workdir), ignore_errors=True)
             raise
@@ -2460,9 +2581,17 @@ class VisualAdapter:
             time.sleep(0.8)
 
     def _scan_group_picker(
-        self, rect: tuple[int, int, int, int]
+        self,
+        rect: tuple[int, int, int, int],
+        should_stop=None,
     ) -> tuple[list[str], bool]:
         """Read 发起群聊 → 选择一个已有群, which lists every group."""
+        def stopped() -> bool:
+            return bool(should_stop is not None and should_stop())
+
+        if stopped():
+            self.groups_interrupted = True
+            return [], False
         left, top, right, bottom = rect
         scale = self._ui_scale()
         split = self._list_split(rect)
@@ -2470,6 +2599,10 @@ class VisualAdapter:
         time.sleep(0.8)
         self._click(split - int(30 * scale), top + int(57 * scale))
         time.sleep(0.9)
+        if stopped():
+            self._close_group_picker(rect)
+            self.groups_interrupted = True
+            return [], False
         menu_box = (
             split - int(320 * scale),
             top + int(30 * scale),
@@ -2494,6 +2627,10 @@ class VisualAdapter:
             raise AdapterError("没有找到「选择一个已有群」")
         self._click_item(entry)
         time.sleep(1.6)
+        if stopped():
+            self._close_group_picker(rect)
+            self.groups_interrupted = True
+            return [], False
 
         names: list[str] = []
         seen: set[str] = set()
@@ -2501,6 +2638,10 @@ class VisualAdapter:
         complete = False
         started = time.monotonic()
         for page in range(MAX_PICKER_PAGES):
+            if stopped():
+                self._close_group_picker(rect)
+                self.groups_interrupted = True
+                return [], False
             self._park_cursor(rect, scale)
             time.sleep(0.2)
             items = self._ocr_items(self._grab(dialog), origin=(dialog[0], dialog[1]))
@@ -2520,6 +2661,10 @@ class VisualAdapter:
                 added += 1
                 if len(names) >= MAX_SCAN_GROUPS:
                     break
+            if stopped():
+                self._close_group_picker(rect)
+                self.groups_interrupted = True
+                return [], False
             idle = 0 if added else idle + 1
             self._record(
                 "groups.scan",
@@ -2541,8 +2686,18 @@ class VisualAdapter:
         self._close_group_picker(rect)
         return names, complete
 
-    def _scan_session_groups(self, rect: tuple[int, int, int, int]) -> list[str]:
+    def _scan_session_groups(
+        self,
+        rect: tuple[int, int, int, int],
+        should_stop=None,
+    ) -> list[str]:
         """Fallback: open every group-like row in the recent session list."""
+        def stopped() -> bool:
+            return bool(should_stop is not None and should_stop())
+
+        if stopped():
+            self.groups_interrupted = True
+            return []
         left, top, right, bottom = rect
         width, height = right - left, bottom - top
         scale = self._ui_scale()
@@ -2561,6 +2716,9 @@ class VisualAdapter:
             candidates = self._group_candidates(items, rect)
             new_candidates = 0
             for item in candidates:
+                if stopped():
+                    self.groups_interrupted = True
+                    break
                 key = _normalize(str(item["text"]))
                 if not key or key in seen_previews:
                     continue
@@ -2580,6 +2738,8 @@ class VisualAdapter:
                     break
                 if time.monotonic() - started >= SCAN_BUDGET_SECONDS:
                     break
+            if self.groups_interrupted:
+                break
             idle_pages = 0 if new_candidates else idle_pages + 1
             stop = scan_stop_reason(
                 page, len(groups), idle_pages, time.monotonic() - started
@@ -2595,10 +2755,11 @@ class VisualAdapter:
                 break
             self._wheel(list_x, top + int(height * 0.45), 5)
             time.sleep(0.75)
-        self._wheel(list_x, top + int(height * 0.45), -20)
+        if not self.groups_interrupted:
+            self._wheel(list_x, top + int(height * 0.45), -20)
         return groups
 
-    def list_groups(self) -> list[str]:
+    def list_groups(self, should_stop=None) -> list[str]:
         """Enumerate every group the account is in.
 
         The session list only holds recently active chats, so an account with
@@ -2607,6 +2768,10 @@ class VisualAdapter:
         avatar, so read that dialog first and keep the session scan as a
         fallback for older builds.
         """
+        self.groups_interrupted = False
+        if should_stop is not None and should_stop():
+            self.groups_interrupted = True
+            return []
         hwnd, rect = self._activate()
         self._settle_blocking_popup(rect)
         self._group_avatars = {}
@@ -2614,14 +2779,18 @@ class VisualAdapter:
         groups: list[str] = []
         complete = False
         try:
-            groups, complete = self._scan_group_picker(rect)
+            groups, complete = self._scan_group_picker(rect, should_stop)
         except Exception as exc:
             self._record("groups.picker_failed", error=str(exc))
             self._close_group_picker(rect)
+        if self.groups_interrupted:
+            return []
         if groups:
             self.groups_complete = complete
         else:
-            groups = self._scan_session_groups(rect)
+            groups = self._scan_session_groups(rect, should_stop)
+        if self.groups_interrupted:
+            return []
         self._record(
             "groups.synced",
             count=len(groups),

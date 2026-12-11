@@ -4,7 +4,7 @@ import unittest
 
 from PIL import Image, ImageDraw
 
-from groupferry.runner.adapters.visual_adapter import VisualAdapter
+from groupferry.runner.adapters.visual_adapter import VisualAdapter, _is_wechat_title
 
 
 class FakeAdapter(VisualAdapter):
@@ -17,6 +17,7 @@ class FakeAdapter(VisualAdapter):
         cards=None,
         blank=False,
         enter=True,
+        foreground=None,
     ):
         self.texts = list(texts or [])
         self.qr_found = qr_found
@@ -24,6 +25,7 @@ class FakeAdapter(VisualAdapter):
         self.cards = None if cards is None else list(cards)
         self.blank = blank
         self.enter_result = enter
+        self.foreground = foreground
         self._actions = []
         self._hwnd = 0
         self._login_refresh_at = 0.0
@@ -40,6 +42,9 @@ class FakeAdapter(VisualAdapter):
 
     def _window_state(self, hwnd):
         return False, True
+
+    def _foreground_hwnd(self):
+        return self.foreground or 0
 
     def _restore_wechat_windows(self):
         return False
@@ -92,7 +97,24 @@ class FakeAdapter(VisualAdapter):
         return False
 
 
+class LostWindowAdapter(FakeAdapter):
+    def _client_box(self, hwnd):
+        if hwnd == 2:
+            raise RuntimeError("invalid window handle")
+        return super()._client_box(hwnd)
+
+
 class LoginProbeTests(unittest.TestCase):
+    def test_weixin_english_title_is_accepted(self):
+        self.assertTrue(_is_wechat_title("Weixin"))
+        self.assertTrue(_is_wechat_title("微信"))
+        self.assertTrue(_is_wechat_title("WeChat"))
+        self.assertFalse(_is_wechat_title("求生2"))
+
+    def test_phone_confirmation_hint_is_a_login_card(self):
+        self.assertTrue(VisualAdapter._login_card_like("需在手机上完成"))
+        self.assertTrue(VisualAdapter._login_card_like("已扫码，请在手机上确认登录"))
+
     def test_qr_is_sent_even_when_ocr_misses(self):
         result = FakeAdapter(qr_found=True).login_probe()
         self.assertEqual(result["status"], "qr_ready")
@@ -157,6 +179,37 @@ class LoginProbeTests(unittest.TestCase):
         )
         result = adapter.login_probe()
         self.assertEqual(result["status"], "qr_ready")
+
+    def test_foreground_main_window_wins_over_a_lingering_login_card(self):
+        adapter = FakeAdapter(
+            ["扫码登录"],
+            qr_found=False,
+            mains=[(1, (100, 100, 900, 700))],
+            cards=[(2, (100, 100, 520, 740))],
+            foreground=1,
+        )
+        result = adapter.login_probe()
+        self.assertEqual(result["status"], "logged_in")
+        self.assertFalse(result.get("image_base64"))
+
+    def test_lost_window_is_skipped_instead_of_crashing_the_probe(self):
+        adapter = LostWindowAdapter(
+            qr_found=False,
+            mains=[(1, (100, 100, 900, 700))],
+            cards=[(2, (100, 100, 520, 740))],
+        )
+        result = adapter.login_probe()
+        self.assertEqual(result["status"], "logged_in")
+        self.assertTrue(
+            any(item["action"] == "login.window_lost" for item in adapter.actions())
+        )
+
+    def test_group_scan_stops_before_touching_the_desktop(self):
+        adapter = VisualAdapter.__new__(VisualAdapter)
+        adapter.groups_interrupted = False
+        result = adapter.list_groups(should_stop=lambda: True)
+        self.assertEqual(result, [])
+        self.assertTrue(adapter.groups_interrupted)
 
     def test_chat_text_never_triggers_enter_click(self):
         adapter = FakeAdapter(
