@@ -294,7 +294,8 @@ export const api = {
   resumeBatch: (id: string) => writeCall<Batch>("resumeBatch", { id }),
   cancelBatch: (id: string) => writeCall<Batch>("cancelBatch", { id }),
   retryBatch: (id: string) => writeCall<Batch>("retryBatch", { id }),
-  rebuildBatch: (id: string) => writeCall<Batch>("rebuildBatch", { id }),
+  rebuildBatch: (id: string, mode: "keep" | "merge" | "single" = "keep") =>
+    writeCall<Batch>("rebuildBatch", { id, mode }),
   pauseAll: () => writeCall<{ ok: boolean; paused_batches: number }>("pauseAll"),
 
   send: (payload: QuickSendPayload) => writeCall<Batch>("send", payload as unknown as Record<string, unknown>),

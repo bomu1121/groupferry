@@ -22,7 +22,3 @@ void pane.ready().then(applyHostTheme).catch(() => {
 });
 pane.onTheme(applyHostTheme);
 
-requestAnimationFrame(() => {
-  requestAnimationFrame(() => pane.markPainted());
-});
-

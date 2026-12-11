@@ -4,7 +4,6 @@ import {
   Copy,
   KeyRound,
   Link2,
-  LogIn,
   QrCode,
   RefreshCw,
   ShieldCheck,
@@ -18,7 +17,8 @@ import type { LoginStatus, RunnerInfo } from "../api";
 import type { Dashboard, TargetGroup, WeChatLocalStatus } from "../types";
 import { cn, relativeTime } from "../utils";
 import { resolveSyncAvailability } from "../lib/syncAvailability";
-import { Button, EmptyState, GroupAvatar, IconButton, Spinner, Toggle } from "../components/UI";
+import { Button, EmptyState, GroupAvatar, IconButton, Toggle } from "../components/UI";
+import { QuietLoad } from "../lib/quiet-load";
 
 type Notify = (message: string, kind?: "success" | "error" | "info") => void;
 
@@ -45,8 +45,8 @@ export function GroupsPage({
   const [sync, setSync] = useState<WeChatLocalStatus | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
 
-  const load = useCallback(async (showSpinner = false) => {
-    if (showSpinner) setLoading(true);
+  const load = useCallback(async (showLoading = false) => {
+    if (showLoading) setLoading(true);
     try {
       const result = await groupsWithAvatars();
       setGroups(result.items);
@@ -322,8 +322,11 @@ export function GroupsPage({
   const lastSyncedAt = sync?.last_sync || latestGroupSeen;
   const loginActive = !!login?.active;
   const loginImageVisible = !!login?.has_image && login.status !== "scanned";
+  const loginIdle = !login || login.status === "idle";
+  const loginNeedsCheck = loginIdle || login?.status === "cancelled";
+  const loginLoggedIn = login?.status === "logged_in";
   const loginStatusText: Record<string, string> = {
-    idle: "还没有请求登录。",
+    idle: "尚未检查远端微信登录状态。",
     waiting_agent: "等待执行端接收。",
     starting_wechat: "正在启动微信登录窗口。",
     qr_ready: "请用手机微信扫码。",
@@ -333,6 +336,38 @@ export function GroupsPage({
     failed: "抓取二维码失败，请检查执行端。",
     cancelled: "登录已取消。"
   };
+  const loginMessage = loginIdle
+    ? "尚未检查远端状态。点「检查微信登录」：已登录直接回报，未登录再取二维码。"
+    : loginLoggedIn
+      ? `上次检查 ${relativeTime(login.updated_at)} · 执行端在线，可以继续领任务`
+      : login?.message || loginStatusText[login?.status || "idle"];
+  const loginTitle = loginLoggedIn
+    ? "微信已登录"
+    : login?.status === "scanned"
+      ? "已扫码"
+      : login?.status === "qr_ready"
+        ? "微信扫码登录"
+        : "微信登录";
+  const loginMark =
+    loginLoggedIn ? (
+      <ShieldCheck size={16} strokeWidth={1.9} />
+    ) : login?.status === "scanned" ? (
+      <Smartphone size={16} strokeWidth={1.9} />
+    ) : login?.status === "failed" || login?.status === "expired" ? (
+      <CircleAlert size={16} strokeWidth={1.9} />
+    ) : login?.status === "waiting_agent" || login?.status === "starting_wechat" ? (
+      <RefreshCw size={16} strokeWidth={1.9} className="login-spin" />
+    ) : (
+      <QrCode size={16} strokeWidth={1.9} />
+    );
+  const loginActionLabel =
+    loginBusy
+      ? "请求中"
+      : loginNeedsCheck
+        ? "检查微信登录"
+        : loginLoggedIn
+          ? "重新检查"
+          : "获取登录二维码";
 
   useEffect(() => {
     if (relayNeedsAttention) setRelayOpen(true);
@@ -521,45 +556,44 @@ export function GroupsPage({
             <section
               className={cn(
                 "login-card",
-                login?.status === "logged_in" && "is-ok",
+                loginLoggedIn && "is-ok",
                 (login?.status === "expired" || login?.status === "failed") && "is-error",
-                loginActive && "is-active"
+                loginActive && "is-active",
+                loginImageVisible && "has-qr"
               )}
               aria-label="微信扫码登录"
             >
+              <span className="login-mark" aria-hidden="true">{loginMark}</span>
               <div className="login-copy">
                 <div className="login-head">
-                  <span className="login-icon"><LogIn size={15} /></span>
-                  <div>
-                    <strong>微信登录</strong>
-                    <p>{login?.message || loginStatusText[login?.status || "idle"]}</p>
-                  </div>
+                  <strong>{loginTitle}</strong>
                   {loginActive ? <span className="login-live">进行中</span> : null}
-                </div>
-                {login?.has_image ? (
-                  <p className="login-expiry">二维码 {login.expires_in_seconds}s 后过期</p>
-                ) : null}
-                <div className="login-actions">
-                  {!loginActive ? (
-                    <Button
-                      variant="primary"
-                      onClick={() => void startLogin()}
-                      disabled={loginBusy || !loginAgentReady}
-                      title={loginAgentReady ? undefined : "远端执行端未连接，或没有登录截图能力"}
-                    >
-                      <QrCode size={14} /> {loginBusy ? "请求中" : "获取登录二维码"}
-                    </Button>
-                  ) : (
-                    <Button onClick={() => void cancelLogin()} disabled={loginBusy}>
-                      <XCircle size={14} /> 取消登录
-                    </Button>
-                  )}
-                  {login && (login.status === "expired" || login.status === "failed") ? (
-                    <Button onClick={() => void startLogin()} disabled={loginBusy}>
-                      <RefreshCw size={14} /> 重新获取
-                    </Button>
+                  {login?.has_image ? (
+                    <span className="login-expiry">{login.expires_in_seconds}s 后失效</span>
                   ) : null}
                 </div>
+                <p>{loginMessage}</p>
+              </div>
+              <div className="login-actions">
+                {!loginActive ? (
+                  <Button
+                    variant={loginLoggedIn ? "ghost" : "primary"}
+                    onClick={() => void startLogin()}
+                    disabled={loginBusy || !loginAgentReady}
+                    title={loginAgentReady ? undefined : "远端执行端未连接，或没有登录截图能力"}
+                  >
+                    {loginLoggedIn ? <RefreshCw size={13} /> : <QrCode size={13} />} {loginActionLabel}
+                  </Button>
+                ) : (
+                  <Button onClick={() => void cancelLogin()} disabled={loginBusy}>
+                    <XCircle size={13} /> 取消登录
+                  </Button>
+                )}
+                {login && (login.status === "expired" || login.status === "failed") ? (
+                  <Button onClick={() => void startLogin()} disabled={loginBusy}>
+                    <RefreshCw size={13} /> 重新获取
+                  </Button>
+                ) : null}
               </div>
               {login && loginImageVisible ? (
                 <div className="login-qr-frame">
@@ -570,28 +604,7 @@ export function GroupsPage({
                     height={login.height || undefined}
                   />
                 </div>
-              ) : login?.status === "scanned" ? (
-                <div className="login-placeholder is-scanned">
-                  <Smartphone size={38} strokeWidth={1.2} />
-                  <span>已扫码，等待手机确认</span>
-                </div>
-              ) : login?.status === "logged_in" ? (
-                <div className="login-placeholder is-ok">
-                  <ShieldCheck size={38} strokeWidth={1.2} />
-                  <span>微信已登录</span>
-                </div>
-              ) : (
-                <div className="login-placeholder" aria-hidden="true">
-                  <QrCode size={42} strokeWidth={1.2} />
-                  <span>
-                    {loginAgentReady
-                      ? "等待执行端回传"
-                      : relayAgentOnline
-                        ? "执行端不支持截图"
-                        : "远端执行端未连接"}
-                  </span>
-                </div>
-              )}
+              ) : null}
             </section>
 
             <div className="groups-workspace">
@@ -625,7 +638,7 @@ export function GroupsPage({
                 </div>
 
                 {loading && !groups.length ? (
-                  <Spinner label="载入群列表" />
+                  <QuietLoad label="正在载入群列表…" compact />
                 ) : groups.length ? (
                   <div className="group-list">
                     {groups.map((group) => (

@@ -17,7 +17,7 @@ import {
 import { api } from "../api";
 import { AssetImage } from "../components/AssetImage";
 import type { Asset } from "../types";
-import type { Batch, BatchStatus, Dashboard, EventRecord, JobStatus } from "../types";
+import type { Batch, BatchStatus, Dashboard, DraftItem, EventRecord, JobStatus } from "../types";
 import {
   batchStatusLabel,
   cn,
@@ -28,7 +28,8 @@ import {
   jobStatusLabel,
   relativeTime
 } from "../utils";
-import { Badge, Button, EmptyState, IconButton, Modal, Spinner } from "../components/UI";
+import { Badge, Button, EmptyState, IconButton, Modal } from "../components/UI";
+import { QuietLoad } from "../lib/quiet-load";
 
 type Notify = (message: string, kind?: "success" | "error" | "info") => void;
 type Tone = "neutral" | "green" | "amber" | "red" | "blue";
@@ -75,6 +76,15 @@ function formatRange(pair: [number, number] | undefined): string {
   return `${value(pair[0])}–${value(pair[1])} 秒`;
 }
 
+function modeLabel(items: DraftItem[]): string {
+  if (items.length <= 1) return "单条发送";
+  const merged = items.filter((item) => item.mode !== "single").length;
+  const singles = items.length - merged;
+  if (singles === 0) return "合并转发";
+  if (merged === 0) return "逐条单发";
+  return `混合 · ${merged} 条合并 / ${singles} 条单发`;
+}
+
 export function RecordsPage({
   dashboard,
   notify,
@@ -91,9 +101,12 @@ export function RecordsPage({
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [expandedJob, setExpandedJob] = useState<string | null>(null);
+  const [rebuildTarget, setRebuildTarget] = useState<Batch | null>(null);
+  const [rebuildMode, setRebuildMode] = useState<"keep" | "merge" | "single">("keep");
+  const [rebuildBusy, setRebuildBusy] = useState(false);
 
-  const load = useCallback(async (showSpinner = false) => {
-    if (showSpinner) setLoading(true);
+  const load = useCallback(async (showLoading = false) => {
+    if (showLoading) setLoading(true);
     try {
       const result = await api.batches(true);
       setBatches(result.items);
@@ -179,30 +192,16 @@ export function RecordsPage({
   };
 
   const action = async (
-    kind: "start" | "pause" | "resume" | "retry" | "rebuild" | "cancel",
+    kind: "start" | "pause" | "resume" | "retry" | "cancel",
     batch: Batch
   ) => {
     if (kind === "start" && !window.confirm(`现在开始发这一趟？\n${batch.group_names.join("、")}`)) return;
     if (kind === "cancel" && !window.confirm("取消这一趟里还没发的群？正在发的那一组可能还会完成。")) return;
-    if (
-      kind === "rebuild" &&
-      !window.confirm(
-        `按原来的内容和 ${batch.total - batch.sent} 个未发送群重建一趟？\n会生成一条待确认的新记录，不会自动发送。`
-      )
-    )
-      return;
     try {
       if (kind === "start") await api.startBatch(batch.id, null);
       if (kind === "pause") await api.pauseBatch(batch.id);
       if (kind === "resume") await api.resumeBatch(batch.id);
       if (kind === "retry") await api.retryBatch(batch.id);
-      if (kind === "rebuild") {
-        const copy = await api.rebuildBatch(batch.id);
-        await Promise.all([load(false), refreshDashboard()]);
-        setSelectedId(copy.id);
-        notify("已重建，确认后再开始发", "success");
-        return;
-      }
       if (kind === "cancel") await api.cancelBatch(batch.id);
       await Promise.all([load(false), refreshDashboard()]);
       notify(
@@ -211,6 +210,22 @@ export function RecordsPage({
       );
     } catch (error) {
       notify(error instanceof Error ? error.message : "操作失败", "error");
+    }
+  };
+
+  const submitRebuild = async () => {
+    if (!rebuildTarget) return;
+    setRebuildBusy(true);
+    try {
+      const copy = await api.rebuildBatch(rebuildTarget.id, rebuildMode);
+      await Promise.all([load(false), refreshDashboard()]);
+      setSelectedId(copy.id);
+      setRebuildTarget(null);
+      notify("已重建，确认后再开始发", "success");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "重建失败", "error");
+    } finally {
+      setRebuildBusy(false);
     }
   };
 
@@ -231,7 +246,7 @@ export function RecordsPage({
 
         <div className={cn("side-scroll history-list", !loading && !batches.length && "is-empty")}>
           {loading && !batches.length ? (
-            <Spinner label="正在翻记录" />
+            <QuietLoad label="正在翻记录…" compact />
           ) : batches.length ? (
             batches.map((batch) => (
               <button
@@ -270,7 +285,7 @@ export function RecordsPage({
           <div className="shell-view">
             <div className="view-scroll">
           {loading && !selectedBatch ? (
-            <Spinner label="载入记录" />
+            <QuietLoad label="正在载入记录…" />
           ) : !selectedBatch ? (
             <div className="record-empty-layout">
               <EmptyState
@@ -320,7 +335,13 @@ export function RecordsPage({
                   )}
                   {["partial", "cancelled"].includes(selectedBatch.status) &&
                     selectedBatch.total > selectedBatch.sent && (
-                      <Button size="sm" onClick={() => void action("rebuild", selectedBatch)}>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setRebuildMode("keep");
+                          setRebuildTarget(selectedBatch);
+                        }}
+                      >
                         <Copy size={13} /> 重建
                       </Button>
                     )}
@@ -353,7 +374,7 @@ export function RecordsPage({
                   </div>
                   <div className="record-stat">
                     <span className="record-stat-label"><ImageIcon size={12} />方式</span>
-                    <strong>{content.length > 1 ? "合并转发" : "单条发送"}</strong>
+                    <strong>{modeLabel(content)}</strong>
                     <small>{selectedBatch.execution_mode === "live" ? "真实微信执行" : "模拟演练"}</small>
                   </div>
                 </div>
@@ -549,6 +570,63 @@ export function RecordsPage({
             <AssetImage asset={previewImage.asset} alt={previewImage.name} />
           </div>
         )}
+      </Modal>
+
+      <Modal
+        open={!!rebuildTarget}
+        title="重建这一趟"
+        description={
+          rebuildTarget
+            ? `按原内容重建 ${rebuildTarget.total - rebuildTarget.sent} 个未发送群，生成的新记录不会自动发送。`
+            : undefined
+        }
+        width={520}
+        onClose={() => {
+          if (!rebuildBusy) setRebuildTarget(null);
+        }}
+        footer={
+          <>
+            <Button onClick={() => setRebuildTarget(null)} disabled={rebuildBusy}>取消</Button>
+            <Button variant="primary" onClick={() => void submitRebuild()} disabled={rebuildBusy}>
+              {rebuildBusy ? "正在重建" : "重建"}
+            </Button>
+          </>
+        }
+      >
+        <div className="rebuild-modes" role="radiogroup" aria-label="重建发送方式">
+          {([
+            {
+              value: "keep",
+              title: "保持原设置",
+              hint: `当前：${modeLabel(rebuildTarget?.content ?? [])}`,
+            },
+            {
+              value: "merge",
+              title: "全部合并转发",
+              hint: "所有内容合成一张聊天记录卡片；只有一条时与单发相同",
+            },
+            {
+              value: "single",
+              title: "全部逐条单发",
+              hint: "每条内容单独发送，不再合并成卡片",
+            },
+          ] as const).map((option) => (
+            <button
+              type="button"
+              role="radio"
+              aria-checked={rebuildMode === option.value}
+              key={option.value}
+              className={cn("rebuild-mode", rebuildMode === option.value && "is-active")}
+              onClick={() => setRebuildMode(option.value)}
+            >
+              <span className="rebuild-mode-mark" aria-hidden="true" />
+              <span className="rebuild-mode-copy">
+                <strong>{option.title}</strong>
+                <small>{option.hint}</small>
+              </span>
+            </button>
+          ))}
+        </div>
       </Modal>
     </>
   );

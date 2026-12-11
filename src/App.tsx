@@ -97,6 +97,15 @@ export default function App() {
     }, kind === "error" ? 6200 : 3200);
   }, []);
 
+  const paintedRef = useRef(false);
+  const painted = useCallback(() => {
+    if (paintedRef.current) return;
+    paintedRef.current = true;
+    // The host keeps its quiet boot until the first real dashboard frame is
+    // ready, so opening the plugin never flashes an empty shell.
+    requestAnimationFrame(() => pane.markPainted());
+  }, []);
+
   const refreshDashboard = useCallback(async () => {
     try {
       const data = await api.dashboard();
@@ -104,8 +113,10 @@ export default function App() {
       setBootError(null);
     } catch (error) {
       setBootError(error instanceof Error ? error.message : "无法连接控制台");
+    } finally {
+      painted();
     }
-  }, []);
+  }, [painted]);
 
   useEffect(() => {
     void refreshDashboard();

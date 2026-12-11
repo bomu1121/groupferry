@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
-import { Check, LoaderCircle, X } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { cn } from "../utils";
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
@@ -156,15 +156,6 @@ export function Modal({
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-foot">{footer}</div>}
       </div>
-    </div>
-  );
-}
-
-export function Spinner({ label = "载入中" }: { label?: string }) {
-  return (
-    <div className="spinner-wrap">
-      <LoaderCircle className="spinner" size={20} />
-      <span>{label}</span>
     </div>
   );
 }

@@ -15,7 +15,8 @@ import { api } from "../api";
 import { AssetImage } from "../components/AssetImage";
 import type { Dashboard, HarvestImage, HarvestOverview, TargetGroup, WatchGroup } from "../types";
 import { cn, formatBytes, formatTime, relativeTime } from "../utils";
-import { Button, EmptyState, IconButton, Modal, Spinner, Toggle } from "../components/UI";
+import { Button, EmptyState, IconButton, Modal, Toggle } from "../components/UI";
+import { QuietLoad } from "../lib/quiet-load";
 
 type Notify = (message: string, kind?: "success" | "error" | "info") => void;
 
@@ -399,7 +400,7 @@ export function HarvestPage({
                 )}
 
                 {loading && !data ? (
-                  <Spinner label="正在翻图" />
+                  <QuietLoad label="正在翻图…" />
                 ) : !groups.length ? (
                   <div className="harvest-empty-layout">
                     <EmptyState

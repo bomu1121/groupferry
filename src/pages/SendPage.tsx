@@ -35,7 +35,8 @@ import {
   jobStatusLabel,
   truncate
 } from "../utils";
-import { Button, GroupAvatar, IconButton, Modal, Spinner } from "../components/UI";
+import { Button, GroupAvatar, IconButton, Modal } from "../components/UI";
+import { QuietLoad } from "../lib/quiet-load";
 
 type Notify = (message: string, kind?: "success" | "error" | "info") => void;
 
@@ -922,8 +923,8 @@ export function SendPage({
         </div>
 
         <div className={cn("side-scroll", !groupsLoading && !enabledGroups.length && "is-empty")}>
-          {groupsLoading ? (
-            <Spinner label="载入群列表" />
+          {groupsLoading && !enabledGroups.length ? (
+            <QuietLoad label="正在载入群列表…" compact />
           ) : enabledGroups.length ? (
             enabledGroups.map((group) => {
               const active = selectedGroups.has(group.id);
