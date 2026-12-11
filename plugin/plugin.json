@@ -1,7 +1,7 @@
 {
   "id": "groupferry.pane",
   "name": "群渡 GroupFerry",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "apiVersion": 2,
   "minAppVersion": "0.1.0",
   "description": "把值得留下的内容编排成一次稳妥的微信群转发：素材、编排、目标群、批次记录与拾图都在宿主里完成，真实微信操作交给独立执行端。",
@@ -19,7 +19,12 @@
     "远程登录：执行端截取微信二维码，经宿主面板扫码登录"
   ],
   "main": "main.js",
-  "permissions": ["groupferry:read", "groupferry:write", "groupferry:runner", "storage:readwrite"],
+  "permissions": [
+    "groupferry:read",
+    "groupferry:write",
+    "groupferry:runner",
+    "storage:readwrite"
+  ],
   "panels": [
     {
       "id": "console",
@@ -29,7 +34,11 @@
       "width": 1360,
       "height": 880,
       "context": "workbench",
-      "capabilities": ["groupferry.read", "groupferry.write", "groupferry.runner"],
+      "capabilities": [
+        "groupferry.read",
+        "groupferry.write",
+        "groupferry.runner"
+      ],
       "fields": []
     }
   ]
