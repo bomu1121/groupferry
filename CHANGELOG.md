@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rebuild as merged or single: the records page「重建」now opens a choice dialog (keep the original setting / merge everything / send every item separately). Batch snapshots keep each item `mode`, and `rebuildBatch` accepts `keep | merge | single`, so an already-cancelled merge batch can be rebuilt as single sends without going back to the composer. The record「方式」stat now reports the real segmented mode instead of assuming every multi-item batch was merged.
+
 - Simplify the panel chrome: the send page is now two columns (target rail + composer), the right-side “发送检查” inspector is gone, and the empty state is a single drop box. The duplicated “素材篮预览” and three-step send guide were removed, while `发送前会再确认一次` only appears in the confirmation dialog.
 - Remove the simulated/live switch from the send footer. Every batch now goes out as `execution_mode: "live"`, with the footer showing only the runner status. The master switch, confirmation dialog and the runner's `-ConfirmLive` flag still gate real sending. Historical simulated batches keep their “演练” label in records; the runner's `-Mode simulated` remains a standalone diagnostic and receives no panel batches.
 - Rebalance the send workspace after the inspector removal: the content column is capped at 1080px and centered, the empty drop zone is capped at 760px and centered both ways, and the send header follows the same column so the title and actions no longer sit far from the content. Sidebar empty states now fill the remaining rail height and center vertically instead of hugging the top-left corner.

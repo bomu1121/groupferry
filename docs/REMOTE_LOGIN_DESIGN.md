@@ -220,3 +220,107 @@ stdout/stderr 重定向到 `runner\runner.log`；手工部署时也必须用 `py
 
 验收时先看面板“远端机器”是否就是服务器主机名；如果显示本机名，说明执行端跑在
 本机，验的不是远端链路。
+
+## 12. 远端 agent 主取码（2026-12-11）
+
+### 12.1 结论
+
+取码不再由 runner 的固定脚本独自完成。宿主点「获取登录二维码」后，runner 先把桌面
+交给远端 `dsh`（DeepSeek Harness）agent；agent 自己决定调用哪个窄工具、是否移开遮挡
+窗口、是否聚焦登录卡，最后把结果写回契约文件。确定性 probe 只做两件事：
+
+- agent 无结果/超时/状态模糊时回退；
+- agent 返回 `qr_ready` 后，用低成本 probe 轮询 `scanned / logged_in`。
+
+链路：
+
+```text
+宿主 loginStart
+  → 中继 room
+  → runner login watch 线程
+  → dsh agent（独立 Windows 交互会话）
+  → agent_tools probe/snapshot/move-*
+  → VisualAdapter（窗口枚举、截图、OCR、点击）
+  → login-result.json
+  → runner login_update
+  → 宿主 loginStatus
+```
+
+### 12.2 触发策略
+
+- 新 session：先跑一次 agent；agent 成功拿到 `qr_ready/scanned/logged_in` 就直接上报。
+- agent 返回 `waiting_agent/failed/expired`：回退确定性 probe，避免把模糊桌面直接报死。
+- 已经展示 `qr_ready/scanned` 后，probe 的瞬时 `waiting_agent/failed` **不覆盖**宿主上的
+  实时二维码；只有歧义持续 25 秒才重试 agent，避免用户扫码期间二维码被撤掉。
+- 宿主进入 `logged_in/expired/failed/cancelled` 后 runner 清 session；二维码只在活动
+  session 返回，`scanned` 和终态都会清空图片字节。
+- 宿主的登录 session 只存在内存里。宿主重启后 `loginStatus` 回到 `idle`，这只表示
+  “还没有重新检查”，不表示远端微信已经退出登录。面板此时显示“尚未检查登录状态”，
+  由用户点「检查微信登录」再触发 agent/probe；不要在 `idle` 时自动显示“未登录”。
+
+### 12.3 agent 工具面
+
+agent 只能看到固定命令，不自己写截图/OCR/坐标代码：
+
+| 工具 | 作用 |
+| --- | --- |
+| `probe` | 抓登录卡/主窗口，写 `login-result.json`、`probe.json` |
+| `status` | 只读 `login-result.json` 的状态词；默认不需要调用 |
+| `snapshot` | 整屏、窗口列表、OCR、login/main/overlays/blockers |
+| `move-blockers` | 最小化遮挡登录卡的非微信窗口 |
+| `move-overlays` | 把微信浮动聊天窗移到屏幕右侧 |
+| `focus` | 聚焦登录卡 |
+| `dismiss-popup` | 只关闭白名单弹窗（重新登录、存储空间等） |
+
+agent 不允许发消息、退出登录、结束微信进程，也不允许点击通讯录/聊天列表/设置。
+
+### 12.4 桌面仲裁
+
+登录和巡群/保存图共用同一个交互桌面，必须串行：
+
+- `_login_lock` 保证主循环和 login watch 线程不会同时跑登录逻辑；
+- `_desktop_busy` 标记正在巡群/保存图；watch 线程看到登录请求后先等它释放；
+- `list_groups(should_stop=...)` 在点击、翻页、OCR 之间检查登录请求，收到后关闭群选择
+  弹窗并返回“已中断”，不把半份群列表上报；
+- `harvest_images(..., should_stop=...)` 同样在每屏/每次点击前中断。
+
+### 12.5 已修稳定性坑
+
+- **后台主循环被巡群卡住**：登录请求以前只在主循环轮询，群扫描 60 秒期间登录只能排队。
+  现在 watch 线程独立处理，群扫描在检查点中断。
+- **旧登录卡压住主窗口**：扫码成功后主窗口已出现，但旧登录卡仍可见；probe 以前卡片优先，
+  会一直返回旧 `qr_ready`。现在 `GetForegroundWindow()` 的 root 是主窗口时主窗口优先，
+  直接报 `logged_in`；登录卡仍在前台时才走卡片优先。
+- **Qt 窗口消失**：登录卡刷新会销毁/重建窗口，枚举后 `GetWindowRect` 可能报
+  `invalid window handle`。现在 `_login_windows` 跳过消失窗口，`login_probe` 对单候选
+  失败继续并重试；`agent_tools probe` 失败也写 `failed` 契约文件，`status` 不再返回
+  `missing`。
+- **snapshot 被 PNG 锁拖死**：`snapshot.png` 被占用时仍写 `snapshot.json`，窗口列表和
+  blockers 照常给 agent。
+- **控制台盖住登录卡**：`dsh` 子进程用 `CREATE_NO_WINDOW`；`TEMP/TMP=C:\Temp`；手工
+  诊断任务用 `pythonw.exe`，不要用 `cmd /c python ... > log`，否则黑色控制台会挡住微信。
+- **二维码落盘**：不再写 `qr.png`；`login-result.json` 由 runner 读取后删除，只在
+  agent 运行期间短暂存在。
+
+### 12.6 验收
+
+- runner 单测 **51 passed / 0 failed**。
+- 远端 15:33:56 开始巡群，15:34:05 被登录请求中断，agent 15:34:32 上报 `logged_in`。
+- 15:35:08 再次请求登录，15:35:35 到达 `logged_in`；agent 用时 **24.5s**，端到端 **27s**。
+- 远端 probe 在已登录桌面返回 `logged_in`；relay `connected=true / agent_online=true`。
+- **2026-12-11 15:58 复核**：宿主重启后从面板重新发起 `loginStart`；15:58:30 dsh agent
+  接手，15:59:16 上报 `logged_in`，15:59:18 宿主 `loginStatus` 为
+  `logged_in / active=false / has_image=false`（`agent_1c8b84afd0a94be9`）。端到端约
+  **59s**，原因是 15:58:17 有一次巡群正在运行，agent 等到 15:58:30 才拿到桌面。
+  完整截图：`yebian/shots/groupferry-logged-in-1559.png`。
+
+### 12.7 边界
+
+- dsh 仍需要约 24–28 秒；这是模型推理和工具调用成本，不是 runner 卡死。
+- 本轮没有再次退出登录扫全新二维码；真实扫码由用户完成，`logged_in` 已验证。
+- 远端微信进程存在但主窗口被关到托盘时，probe 只能返回 `starting_wechat`，无法仅凭
+  进程判断账号是否仍登录；需要把微信主窗口留在桌面上再检查。
+- 通过 SSH 直接运行 `agent_tools.py probe` 会落在**会话 0**，只能看到 SSH 自己的控制台，
+  看不到会话 1 的微信窗口，通常只返回 `starting_wechat` 或 `screen grab failed`。判断
+  登录状态必须看会话 1 里 runner 上报的 `loginStatus`，不能用 SSH probe 代替。
+- 巡群仍有独立的「打开会话后群名校验失败：识别为无法识别」问题，不在取码链路内。
