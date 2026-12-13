@@ -20,7 +20,10 @@ if (-not (Test-Path $pythonExe)) {
 & $pythonExe -m pip install --upgrade pip
 & $pythonExe -m pip install -e $runner
 if ($Live) {
-  & $pythonExe -m pip install "pywin32>=306" "rapidocr-onnxruntime>=1.3,<2"
+  & $pythonExe -m pip install `
+    "pywin32>=306" `
+    "rapidocr-onnxruntime>=1.3,<2" `
+    "windows-capture>=2.0,<3"
 }
 
 & $pythonExe -m groupferry.runner.cli --help | Out-Null
