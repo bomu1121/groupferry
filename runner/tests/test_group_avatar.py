@@ -92,6 +92,17 @@ class GroupAvatarTests(unittest.TestCase):
         self.assertTrue(image_base64)
         self.assertEqual(len(image_hash), 64)
 
+    def test_capture_reuses_the_group_picker_frame(self):
+        adapter = AvatarAdapter(checker())
+        frame = Image.new("RGB", (800, 600), "white")
+        frame.paste(checker(), (10, 107))
+        payload = adapter._capture_row_avatar(
+            {"x1": 248, "y1": 215},
+            frame_image=frame,
+            frame_box=(200, 100, 1000, 700),
+        )
+        self.assertIsNotNone(payload)
+
     def test_group_avatars_lists_cached_payloads(self):
         adapter = AvatarAdapter(checker())
         adapter._group_avatars["测试群"] = adapter._capture_row_avatar(

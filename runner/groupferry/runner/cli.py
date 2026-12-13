@@ -22,6 +22,7 @@ from .adapters.base import AdapterError, SendAdapter
 from .adapters.simulated import SimulatedAdapter
 from .client import FatalRunnerError, RunnerClient, RunnerClientError
 from .humanize import HumanPacer
+from .storage import MINIMUM_FREE_BYTES, maintain_local_storage
 
 
 def log(message: str) -> None:
@@ -327,34 +328,16 @@ class Runner:
         agent_probe = False
         probe: dict[str, Any] = {}
         status = ""
-        # The remote DSH agent is the actor that owns this desktop.  A new
-        # login request is handed to it before any deterministic probing, so
-        # the agent (not the runner) decides how to clear the login card.
-        # The probe remains the fallback if the agent cannot answer, and the
-        # cheap status poll for every following tick.
-        if self.agent_login is not None and self._agent_attempts == 0:
-            self._agent_attempts += 1
-            log(
-                f"登录请求交给远端 agent 取码"
-                f"（第 {self._agent_attempts}/2 次，主路径）"
-            )
-            try:
-                agent_result = self.agent_login.capture(session_id)
-                if agent_result:
-                    probe = agent_result
-                    status = str(probe.get("status") or "failed")
-                    agent_probe = True
-            except AgentLoginError as exc:
-                self._agent_last_error = str(exc)
-                log(f"远端 agent 取码失败，回退确定性探测：{exc}")
-            except Exception as exc:
-                self._agent_last_error = str(exc)
-                log(f"远端 agent 取码异常，回退确定性探测：{exc}")
-        if not probe:
-            try:
-                probe = self.adapter.login_probe()
-            except Exception as exc:
-                log(f"登录窗口探测失败：{exc}")
+        # Native capture is the product path.  It sees the same desktop as
+        # WeChat and returns the QR bytes directly through the relay.  The
+        # optional agent is only consulted after the native probe reports an
+        # obstructed or ambiguous state.
+        try:
+            probe = self.adapter.login_probe()
+            status = str(probe.get("status") or "failed")
+        except Exception as exc:
+            log(f"登录窗口直接探测失败：{exc}")
+            if self.agent_login is None:
                 self.client.login_update(
                     session_id,
                     "failed",
@@ -363,20 +346,34 @@ class Runner:
                 )
                 self._login_session = ""
                 return False
-            status = str(probe.get("status") or "failed")
-        elif agent_probe and status in {"waiting_agent", "failed", "expired"}:
-            # The agent could not produce a usable card.  Let the cheap
-            # deterministic probe try before spending another agent turn.
+        if (
+            (not probe or status in {"waiting_agent", "failed", "expired"})
+            and self.agent_login is not None
+            and self._agent_attempts == 0
+        ):
+            self._agent_attempts += 1
+            log(f"直接探测不可用，启用兜底 agent（第 {self._agent_attempts}/2 次）")
             try:
-                fallback = self.adapter.login_probe()
+                agent_result = self.agent_login.capture(session_id)
+                if agent_result:
+                    probe = agent_result
+                    status = str(probe.get("status") or "failed")
+                    agent_probe = True
+            except AgentLoginError as exc:
+                self._agent_last_error = str(exc)
+                log(f"兜底 agent 取码失败：{exc}")
             except Exception as exc:
-                log(f"登录窗口探测失败：{exc}")
-            else:
-                fallback_status = str(fallback.get("status") or "failed")
-                if fallback_status in {"qr_ready", "scanned", "logged_in"}:
-                    probe = fallback
-                    status = fallback_status
-                    agent_probe = False
+                self._agent_last_error = str(exc)
+                log(f"兜底 agent 取码异常：{exc}")
+        if not probe:
+            self.client.login_update(
+                session_id,
+                "failed",
+                self._agent_last_error or "无法读取微信登录窗口",
+                agent_id=self.agent_id,
+            )
+            self._login_session = ""
+            return False
 
         ambiguous = status in {"waiting_agent", "failed", "expired"}
         if ambiguous:
@@ -483,15 +480,12 @@ class Runner:
             return
         if not pending.get("requested"):
             return
-        log("收到群同步请求，开始扫描微信会话")
+        log("收到群同步请求，开始读取微信完整群列表")
         self._desktop_busy.set()
         try:
-            try:
-                names = self.adapter.list_groups(
-                    should_stop=self._login_requested.is_set
-                )
-            except TypeError:
-                names = self.adapter.list_groups()
+            names = self.adapter.list_groups(
+                should_stop=self._login_requested.is_set
+            )
         except Exception as exc:
             log(f"群同步失败：{exc}")
             try:
@@ -503,6 +497,14 @@ class Runner:
             self._desktop_busy.clear()
         if getattr(self.adapter, "groups_interrupted", False):
             log("巡群已中断：收到登录请求")
+            try:
+                self.client.groups_report(
+                    [],
+                    self.agent_id,
+                    "群同步已中断：读取微信登录状态优先，请登录后重新同步",
+                )
+            except RunnerClientError as report_error:
+                log(f"群同步中断结果回传失败：{report_error}")
             return
         self.groups = list(names)
         avatars = []
@@ -516,6 +518,14 @@ class Runner:
             finally:
                 self._desktop_busy.clear()
         complete = bool(getattr(self.adapter, "groups_complete", False))
+        if not self.groups and not complete:
+            message = "群同步失败：群选择器没有返回可验证的微信群列表"
+            log(message)
+            try:
+                self.client.groups_report([], self.agent_id, message)
+            except RunnerClientError as exc:
+                log(f"群同步失败结果回传失败：{exc}")
+            return
         suffix = "（完整列表）" if complete else ""
         log(f"群同步完成，共 {len(self.groups)} 个群，{len(avatars)} 个头像{suffix}")
         try:
@@ -954,6 +964,21 @@ def main() -> None:
         if already:
             log("已有一个真实执行端在运行，本进程退出。")
             raise SystemExit(3)
+        try:
+            maintenance = maintain_local_storage()
+            if maintenance.removed_bytes:
+                log(
+                    "已清理执行端可重建缓存 "
+                    f"{maintenance.removed_bytes / (1024 * 1024):.0f} MB，"
+                    f"C 盘剩余 {maintenance.free_after / (1024**3):.2f} GB"
+                )
+            elif maintenance.free_before < MINIMUM_FREE_BYTES:
+                log(
+                    "C 盘剩余空间偏低，可重建缓存已无可清理内容；"
+                    "微信可能拒绝打开群列表"
+                )
+        except OSError as exc:
+            log(f"执行端缓存清理跳过：{exc}")
 
     runner = Runner(
         args.server,

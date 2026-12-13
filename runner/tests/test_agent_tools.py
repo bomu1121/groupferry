@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import unittest
+from unittest.mock import patch
 
 from groupferry.runner.agent_login import AgentLoginError, DshLoginAgent
 from groupferry.runner.agent_tools import _classify
@@ -71,6 +73,10 @@ class AgentClassifyTests(unittest.TestCase):
 
 
 class AgentLoginValidationTests(unittest.TestCase):
+    def test_external_agent_is_disabled_by_default(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(DshLoginAgent.from_env())
+
     def test_accepts_qr_ready_and_recomputes_hash(self):
         raw = b"png-bytes"
         result = DshLoginAgent._validate(

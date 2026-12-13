@@ -1,9 +1,8 @@
-"""Drive the remote DeepSeek Harness agent to fetch a WeChat login QR.
+"""Optional fallback agent for unusually obstructed WeChat login desktops.
 
-The runner used to own every pixel-level decision.  A remote desktop changes
-without notice (floating chat windows, disk notices, a login card that has
-already been scanned), so the login request is handed to a general agent with
-a narrow desktop toolkit.  The deterministic probe remains the fallback.
+The runner captures and uploads the QR directly by default.  This module is
+only loaded when ``GROUPFERRY_LOGIN_AGENT=dsh`` explicitly opts into an
+external agent for diagnosing an otherwise unreadable desktop.
 """
 
 from __future__ import annotations
@@ -65,7 +64,7 @@ class DshLoginAgent:
 
     @classmethod
     def from_env(cls) -> DshLoginAgent | None:
-        mode = os.getenv("GROUPFERRY_LOGIN_AGENT", "dsh").strip().lower()
+        mode = os.getenv("GROUPFERRY_LOGIN_AGENT", "off").strip().lower()
         if mode in {"", "0", "off", "false", "disabled", "none"}:
             return None
         node = os.getenv("GROUPFERRY_DSH_NODE", r"C:\Program Files\nodejs\node.exe")

@@ -26,6 +26,7 @@ _VK_MENU = 0x12
 _VK_A = 0x41
 _VK_C = 0x43
 _VK_F = 0x46
+_VK_N = 0x4E
 _VK_V = 0x56
 _VK_RETURN = 0x0D
 _VK_ESCAPE = 0x1B
@@ -38,6 +39,21 @@ _PICKER_ROW = re.compile(
     r"^(?P<name>.+?)\s*[(\uFF08]\s*(?P<count>\d{1,5})\s*[)\uFF09]$"
 )
 _PICKER_COUNT = re.compile(r"^[(\uFF08]\s*(?P<count>\d{1,5})\s*[)\uFF09]$")
+_PICKER_LABELS = {
+    "发起群聊",
+    "选择一个已有群",
+    "选择一个群",
+    "选择群聊",
+    "新建群聊",
+    "群聊",
+    "搜索",
+    "联系人",
+    "企业微信联系人",
+    "进入群聊",
+    "取消",
+    "完成",
+    "确定",
+}
 _GROUP_PREVIEW = re.compile(
     r"^\[[^\]]{1,12}条\]|^[^:：]{1,32}[:：]|群里|群聊|加入了群|撤回了一条消息|拍了拍"
 )
@@ -79,13 +95,15 @@ _FORWARD_SEND_WORDS = ("发送", "确定", "完成")
 # and whether the click starts a re-login flow.
 _POPUP_NOTICE_WORDS = (
     "存储空间不足",
+    "存储空间已满",
     "磁盘空间不足",
+    "磁盘空间已满",
     "为了你的账号安全",
     "请重新登录",
 )
 _POPUP_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...], str], ...] = (
     (
-        ("存储空间不足", "磁盘空间不足"),
+        ("存储空间不足", "存储空间已满", "磁盘空间不足", "磁盘空间已满"),
         ("知道了", "我知道了", "确定", "好的", "关闭"),
         "storage",
     ),
@@ -276,6 +294,14 @@ class VisualAdapter:
 
         win32gui.EnumWindows(visit, None)
         if not found:
+            if self._restore_wechat_windows():
+                win32gui.EnumWindows(visit, None)
+        if not found and self._launch_wechat():
+            deadline = time.monotonic() + 8
+            while not found and time.monotonic() < deadline:
+                time.sleep(0.5)
+                win32gui.EnumWindows(visit, None)
+        if not found:
             if self._enter_if_needed():
                 win32gui.EnumWindows(visit, None)
         if not found:
@@ -337,7 +363,10 @@ class VisualAdapter:
 
         left, top, right, bottom = rect
         box = (left, top + int((bottom - top) * 0.42), right, bottom)
-        items = self._ocr_items(self._grab(box), origin=(box[0], box[1]))
+        items = self._ocr_items(
+            self._scan_grab(box, hwnd),
+            origin=(box[0], box[1]),
+        )
         notice = self.dismiss_blocking_popup(rect, items, allow_escape=False)
         if notice is not None:
             self._record(
@@ -348,7 +377,10 @@ class VisualAdapter:
             if str(notice.get("via")) in {"进入微信", "重新登录"}:
                 return wait_for_main()
             time.sleep(0.8)
-            items = self._ocr_items(self._grab(box), origin=(box[0], box[1]))
+            items = self._ocr_items(
+                self._scan_grab(box, hwnd),
+                origin=(box[0], box[1]),
+            )
         hits = [item for item in items if "进入微信" in _normalize(item["text"])]
         if not hits:
             return False
@@ -508,6 +540,138 @@ class VisualAdapter:
 
         return ImageGrab.grab(bbox=box)
 
+    def _window_capture_image(self, hwnd: int):
+        """Capture a Qt window through Windows Graphics Capture.
+
+        WeChat 4.x renders most of its client area through a GPU surface.
+        ImageGrab can return an empty desktop for the same rectangle even when
+        the user can see the picker. WGC asks the window compositor for that
+        window's own frame and remains reliable while it is visible.
+        """
+        from PIL import Image
+        from windows_capture import WindowsCapture
+
+        captured: dict[str, Any] = {}
+        capture = WindowsCapture(
+            window_hwnd=int(hwnd),
+            cursor_capture=False,
+            draw_border=False,
+        )
+
+        @capture.event
+        def on_frame_arrived(frame, capture_control):
+            captured["bgr"] = frame.convert_to_bgr().frame_buffer.copy()
+            capture_control.stop()
+
+        @capture.event
+        def on_closed():
+            return None
+
+        capture.start()
+        frame = captured.get("bgr")
+        if frame is None:
+            raise AdapterError("微信窗口没有返回可读取的画面")
+        import numpy as np
+
+        return Image.fromarray(np.ascontiguousarray(frame[:, :, ::-1]))
+
+    def _monitor_capture_image(self):
+        """Capture the primary display when per-window WGC is unavailable."""
+        from PIL import Image
+        from windows_capture import WindowsCapture
+
+        monitor_index = int(os.getenv("GROUPFERRY_CAPTURE_MONITOR", "1"))
+        captured: dict[str, Any] = {}
+        capture = WindowsCapture(
+            monitor_index=monitor_index,
+            cursor_capture=False,
+            draw_border=False,
+        )
+
+        @capture.event
+        def on_frame_arrived(frame, capture_control):
+            captured["bgr"] = frame.convert_to_bgr().frame_buffer.copy()
+            capture_control.stop()
+
+        @capture.event
+        def on_closed():
+            return None
+
+        capture.start()
+        frame = captured.get("bgr")
+        if frame is None:
+            raise AdapterError("显示器没有返回可读取的画面")
+        import numpy as np
+
+        return Image.fromarray(np.ascontiguousarray(frame[:, :, ::-1]))
+
+    def _monitor_grab(self, box: tuple[int, int, int, int]):
+        image = self._monitor_capture_image()
+        left, top, right, bottom = box
+        crop = (
+            max(0, min(image.width, left)),
+            max(0, min(image.height, top)),
+            max(0, min(image.width, right)),
+            max(0, min(image.height, bottom)),
+        )
+        if crop[2] <= crop[0] or crop[3] <= crop[1]:
+            raise AdapterError("抓取区域不在显示器内")
+        return image.crop(crop)
+
+    def _window_grab(
+        self,
+        box: tuple[int, int, int, int],
+        hwnd: int | None = None,
+    ):
+        """Crop a screen-coordinate box from a WGC window frame."""
+        target = int(hwnd or getattr(self, "_hwnd", 0) or 0)
+        if not target:
+            raise AdapterError("没有可用于窗口抓取的微信句柄")
+        win32gui = self._win32gui
+        image = self._window_capture_image(target)
+        client_left, client_top = win32gui.ClientToScreen(target, (0, 0))
+        client_right, client_bottom = win32gui.ClientToScreen(
+            target,
+            (image.width, image.height),
+        )
+        client_width = max(1, client_right - client_left)
+        client_height = max(1, client_bottom - client_top)
+        scale_x = image.width / client_width
+        scale_y = image.height / client_height
+        left, top, right, bottom = box
+        crop = (
+            max(0, min(image.width, round((left - client_left) * scale_x))),
+            max(0, min(image.height, round((top - client_top) * scale_y))),
+            max(0, min(image.width, round((right - client_left) * scale_x))),
+            max(0, min(image.height, round((bottom - client_top) * scale_y))),
+        )
+        if crop[2] <= crop[0] or crop[3] <= crop[1]:
+            raise AdapterError("抓取区域不在微信窗口内")
+        return image.crop(crop)
+
+    def _scan_grab(
+        self,
+        box: tuple[int, int, int, int],
+        hwnd: int | None = None,
+    ):
+        """Prefer compositor capture for screens that GDI may leave blank."""
+        try:
+            return self._window_grab(box, hwnd)
+        except Exception as exc:
+            self._record(
+                "capture.window_failed",
+                error=str(exc)[:160],
+                hwnd=int(hwnd or getattr(self, "_hwnd", 0) or 0),
+            )
+            try:
+                return self._monitor_grab(box)
+            except Exception as monitor_exc:
+                self._record(
+                    "capture.monitor_failed",
+                    error=str(monitor_exc)[:160],
+                )
+                return self._grab(box)
+
     # ---------- login ----------
 
     def _normal_window_rect(
@@ -666,14 +830,13 @@ class VisualAdapter:
 
     def _launch_wechat(self) -> bool:
         now = time.monotonic()
-        if now - self._login_launch_at < 30:
+        if now - self._login_launch_at < 10:
             return False
         self._login_launch_at = now
-        if self._wechat_process_state():
-            return False
         candidates = [
             os.getenv("GROUPFERRY_WECHAT_EXE", ""),
             r"D:\Program Files (x86)\Weixin\Weixin.exe",
+            r"C:\Program Files\Tencent\Weixin\Weixin.exe",
             r"C:\Program Files (x86)\Tencent\WeChat\WeChat.exe",
             r"C:\Program Files\Tencent\WeChat\WeChat.exe",
             shutil.which("Weixin.exe") or "",
@@ -819,7 +982,7 @@ class VisualAdapter:
                     if iconic or not visible:
                         self._focus_login_window(hwnd)
                     box = self._client_box(hwnd)
-                    image = self._grab(box)
+                    image = self._scan_grab(box, hwnd)
                 except Exception as exc:
                     lost_window = True
                     self._record(
@@ -1653,6 +1816,32 @@ class VisualAdapter:
         win32gui.EnumWindows(visit, None)
         return found
 
+    def _group_creation_window(self) -> int:
+        win32gui = self._win32gui
+        matches: list[tuple[int, tuple[int, int, int, int]]] = []
+
+        def visit(hwnd: int, _extra: Any) -> bool:
+            try:
+                if not win32gui.IsWindowVisible(hwnd):
+                    return True
+                if "发起群聊" not in (win32gui.GetWindowText(hwnd) or ""):
+                    return True
+                rect = win32gui.GetWindowRect(hwnd)
+                if rect[2] - rect[0] >= 300 and rect[3] - rect[1] >= 240:
+                    matches.append((hwnd, rect))
+            except Exception:
+                pass
+            return True
+
+        win32gui.EnumWindows(visit, None)
+        if not matches:
+            return 0
+        return max(
+            matches,
+            key=lambda item: (item[1][2] - item[1][0])
+            * (item[1][3] - item[1][1]),
+        )[0]
+
     def _wait_new_window(self, before: set[int], timeout: float = 2.8) -> int:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -2173,11 +2362,23 @@ class VisualAdapter:
         return None
 
     def _settle_blocking_popup(
-        self, rect: tuple[int, int, int, int], attempts: int = 2
-    ) -> None:
+        self,
+        rect: tuple[int, int, int, int],
+        attempts: int = 2,
+        window_capture: bool = False,
+    ) -> dict[str, Any] | None:
+        handled: dict[str, Any] | None = None
         for _ in range(attempts):
-            if self.dismiss_blocking_popup(rect) is None:
-                return
+            image = (
+                self._scan_grab(rect)
+                if window_capture
+                else self._grab(rect)
+            )
+            items = self._ocr_items(image, origin=(rect[0], rect[1]))
+            handled = self.dismiss_blocking_popup(rect, items)
+            if handled is None:
+                return None
+        return handled
 
     def _scroll_to_bottom(self, rect: tuple[int, int, int, int]) -> None:
         left, top, right, bottom = rect
@@ -2502,10 +2703,28 @@ class VisualAdapter:
         return base64.b64encode(raw).decode("ascii"), digest
 
     def _capture_row_avatar(
-        self, item: dict[str, Any], size: int = 30
+        self,
+        item: dict[str, Any],
+        size: int = 30,
+        hwnd: int | None = None,
+        frame_image=None,
+        frame_box: tuple[int, int, int, int] | None = None,
     ) -> tuple[str, str] | None:
         try:
-            image = self._grab(self._session_avatar_box(item, size))
+            avatar_box = self._session_avatar_box(item, size)
+            if frame_image is not None and frame_box is not None:
+                frame_left, frame_top, frame_right, frame_bottom = frame_box
+                scale_x = frame_image.width / max(1, frame_right - frame_left)
+                scale_y = frame_image.height / max(1, frame_bottom - frame_top)
+                crop = (
+                    round((avatar_box[0] - frame_left) * scale_x),
+                    round((avatar_box[1] - frame_top) * scale_y),
+                    round((avatar_box[2] - frame_left) * scale_x),
+                    round((avatar_box[3] - frame_top) * scale_y),
+                )
+                image = frame_image.crop(crop)
+            else:
+                image = self._scan_grab(avatar_box, hwnd)
         except Exception:
             return None
         if not self._avatar_like(image):
@@ -2524,8 +2743,15 @@ class VisualAdapter:
     def _picker_rows(
         items: list[dict[str, Any]],
     ) -> list[tuple[str, int, dict[str, Any]]]:
-        """Parse "群名 (人数)" rows, including OCR that split off the count."""
+        """Return possible picker rows, with or without an OCR member count.
+
+        The caller validates the avatar to the left of each candidate.  Some
+        WeChat 4.2 builds do not expose the member count to OCR, and requiring
+        it caused an opened picker to look empty and silently fall back to the
+        recent-session list.
+        """
         rows: list[tuple[str, int, dict[str, Any]]] = []
+        candidates: list[tuple[str, dict[str, Any]]] = []
         counts: list[tuple[int, dict[str, Any]]] = []
         for item in items:
             text = str(item["text"]).strip()
@@ -2538,6 +2764,14 @@ class VisualAdapter:
             count_match = _PICKER_COUNT.match(text)
             if count_match:
                 counts.append((int(count_match.group("count")), item))
+                continue
+            if (
+                len(text) >= 2
+                and text not in _PICKER_LABELS
+                and not _TIME_LIKE.match(_normalize(text))
+            ):
+                candidates.append((text, item))
+        counted_names: set[int] = set()
         for count, item in counts:
             middle = (item["y1"] + item["y2"]) / 2
             same_row = [
@@ -2551,6 +2785,12 @@ class VisualAdapter:
                 continue
             name_item = max(same_row, key=lambda other: other["x2"])
             rows.append((str(name_item["text"]).strip(), count, name_item))
+            counted_names.add(id(name_item))
+        rows.extend(
+            (name, 0, item)
+            for name, item in candidates
+            if id(item) not in counted_names
+        )
         return rows
 
     def _park_cursor(self, rect: tuple[int, int, int, int], scale: float) -> None:
@@ -2560,7 +2800,11 @@ class VisualAdapter:
             int(right - 120 * scale), int(bottom - 150 * scale)
         )
 
-    def _close_group_picker(self, rect: tuple[int, int, int, int]) -> None:
+    def _close_group_picker(
+        self,
+        rect: tuple[int, int, int, int],
+        hwnd: int | None = None,
+    ) -> None:
         left, top, right, bottom = rect
         scale = self._ui_scale()
         box = (
@@ -2570,7 +2814,10 @@ class VisualAdapter:
             bottom - int(8 * scale),
         )
         for _ in range(3):
-            items = self._ocr_items(self._grab(box), origin=(box[0], box[1]))
+            items = self._ocr_items(
+                self._scan_grab(box, hwnd),
+                origin=(box[0], box[1]),
+            )
             cancel = next(
                 (item for item in items if str(item["text"]).strip() == "取消"),
                 None,
@@ -2579,56 +2826,80 @@ class VisualAdapter:
                 return
             self._click_item(cancel)
             time.sleep(0.8)
+        if hwnd and "发起群聊" in str(
+            self._win32gui.GetWindowText(hwnd) or ""
+        ):
+            try:
+                self._win32gui.PostMessageW(hwnd, 0x0010, 0, 0)
+            except Exception:
+                pass
 
     def _scan_group_picker(
         self,
         rect: tuple[int, int, int, int],
         should_stop=None,
     ) -> tuple[list[str], bool]:
-        """Read 发起群聊 → 选择一个已有群, which lists every group."""
+        """Open WeChat's group creation window and enumerate every group."""
         def stopped() -> bool:
             return bool(should_stop is not None and should_stop())
 
         if stopped():
             self.groups_interrupted = True
             return [], False
-        left, top, right, bottom = rect
         scale = self._ui_scale()
-        split = self._list_split(rect)
         self._combo(_VK_CONTROL, 0x31)
-        time.sleep(0.8)
-        self._click(split - int(30 * scale), top + int(57 * scale))
-        time.sleep(0.9)
+        time.sleep(0.35)
+        self._combo(_VK_CONTROL, _VK_N)
+        deadline = time.monotonic() + 4.0
+        picker_hwnd = 0
+        while time.monotonic() < deadline:
+            if stopped():
+                self.groups_interrupted = True
+                return [], False
+            picker_hwnd = self._group_creation_window()
+            if picker_hwnd:
+                break
+            time.sleep(0.25)
+        if not picker_hwnd:
+            raise AdapterError("微信没有打开「发起群聊」窗口")
+        try:
+            self._win32gui.ShowWindow(picker_hwnd, 9)
+            self._win32gui.SetForegroundWindow(picker_hwnd)
+        except Exception:
+            pass
+        time.sleep(0.5)
+        dialog = tuple(self._win32gui.GetWindowRect(picker_hwnd))
         if stopped():
-            self._close_group_picker(rect)
+            self._close_group_picker(dialog, picker_hwnd)
             self.groups_interrupted = True
             return [], False
-        menu_box = (
-            split - int(320 * scale),
-            top + int(30 * scale),
-            right - int(10 * scale),
-            top + int(320 * scale),
-        )
-        items = self._ocr_items(self._grab(menu_box), origin=(menu_box[0], menu_box[1]))
-        entry = next((i for i in items if "发起群聊" in str(i["text"])), None)
+        entry = None
+        for _ in range(3):
+            items = self._ocr_items(
+                self._monitor_grab(dialog),
+                origin=(dialog[0], dialog[1]),
+            )
+            entry = next(
+                (
+                    item
+                    for item in items
+                    if any(
+                        label in str(item["text"])
+                        for label in ("选择一个已有群", "选择一个群", "选择群聊")
+                    )
+                ),
+                None,
+            )
+            if entry is not None:
+                break
+            time.sleep(0.45)
         if entry is None:
-            raise AdapterError("没有找到「发起群聊」菜单")
-        self._click_item(entry)
-        time.sleep(1.4)
-        dialog = (
-            left + int(24 * scale),
-            top + int(34 * scale),
-            right - int(8 * scale),
-            bottom - int(8 * scale),
-        )
-        items = self._ocr_items(self._grab(dialog), origin=(dialog[0], dialog[1]))
-        entry = next((i for i in items if "选择一个已有群" in str(i["text"])), None)
-        if entry is None:
+            self._close_group_picker(dialog, picker_hwnd)
             raise AdapterError("没有找到「选择一个已有群」")
         self._click_item(entry)
-        time.sleep(1.6)
+        time.sleep(1.1)
         if stopped():
-            self._close_group_picker(rect)
+            self._close_group_picker(dialog, picker_hwnd)
             self.groups_interrupted = True
             return [], False
 
@@ -2639,30 +2910,46 @@ class VisualAdapter:
         started = time.monotonic()
         for page in range(MAX_PICKER_PAGES):
             if stopped():
-                self._close_group_picker(rect)
+                self._close_group_picker(dialog, picker_hwnd)
                 self.groups_interrupted = True
                 return [], False
-            self._park_cursor(rect, scale)
+            self._park_cursor(dialog, scale)
             time.sleep(0.2)
-            items = self._ocr_items(self._grab(dialog), origin=(dialog[0], dialog[1]))
+            image = self._monitor_grab(dialog)
+            items = self._ocr_items(
+                image,
+                origin=(dialog[0], dialog[1]),
+            )
             added = 0
             for name, count, item in self._picker_rows(items):
-                if count < 2 or len(name) < 2 or name == "群聊":
+                if len(name) < 2 or name in _PICKER_LABELS or count == 0:
                     self._record("groups.rejected_picker", name=name, count=count)
+                    continue
+                avatar = self._capture_row_avatar(
+                    item,
+                    hwnd=picker_hwnd,
+                    frame_image=image,
+                    frame_box=dialog,
+                )
+                if avatar is None and count < 2:
+                    self._record(
+                        "groups.unverified_picker_row",
+                        name=name,
+                        count=count,
+                    )
                     continue
                 key = _normalize(name)
                 if not key or key in seen:
                     continue
                 seen.add(key)
                 names.append(name)
-                avatar = self._capture_row_avatar(item)
                 if avatar is not None:
                     self._group_avatars[name] = avatar
                 added += 1
                 if len(names) >= MAX_SCAN_GROUPS:
                     break
             if stopped():
-                self._close_group_picker(rect)
+                self._close_group_picker(dialog, picker_hwnd)
                 self.groups_interrupted = True
                 return [], False
             idle = 0 if added else idle + 1
@@ -2681,9 +2968,14 @@ class VisualAdapter:
                 break
             if page + 1 >= MAX_PICKER_PAGES:
                 break
-            self._wheel(left + int(230 * scale), top + int(380 * scale), 10)
+            picker_left, picker_top, picker_right, picker_bottom = dialog
+            self._wheel(
+                picker_left + max(40, int((picker_right - picker_left) * 0.35)),
+                picker_top + max(60, int((picker_bottom - picker_top) * 0.55)),
+                10,
+            )
             time.sleep(0.8)
-        self._close_group_picker(rect)
+        self._close_group_picker(dialog, picker_hwnd)
         return names, complete
 
     def _scan_session_groups(
@@ -2765,15 +3057,35 @@ class VisualAdapter:
         The session list only holds recently active chats, so an account with
         dozens of groups would report three or four. WeChat's
         发起群聊 → 选择一个已有群 dialog lists every group and draws its
-        avatar, so read that dialog first and keep the session scan as a
-        fallback for older builds.
+        avatar. Only this authoritative picker is accepted. If it cannot be
+        opened or read, fail the sync instead of presenting recent chats as
+        the account's group list.
         """
         self.groups_interrupted = False
         if should_stop is not None and should_stop():
             self.groups_interrupted = True
             return []
         hwnd, rect = self._activate()
-        self._settle_blocking_popup(rect)
+        for stray in self._weixin_windows() - {hwnd}:
+            self._close_viewer(stray)
+        if self._foreground_hwnd() != hwnd:
+            hwnd, rect = self._activate()
+        handled_popup = self._settle_blocking_popup(
+            rect,
+            window_capture=True,
+        )
+        if handled_popup is not None:
+            self._record(
+                "groups.popup_blocked",
+                kind=handled_popup.get("kind"),
+                notice=handled_popup.get("notice"),
+                via=handled_popup.get("via"),
+            )
+            if handled_popup.get("kind") == "storage":
+                raise AdapterError(
+                    "微信提示存储空间已满，群同步被弹窗阻断；"
+                    "请清理执行端 C 盘后重试"
+                )
         self._group_avatars = {}
         self.groups_complete = False
         groups: list[str] = []
@@ -2782,15 +3094,19 @@ class VisualAdapter:
             groups, complete = self._scan_group_picker(rect, should_stop)
         except Exception as exc:
             self._record("groups.picker_failed", error=str(exc))
-            self._close_group_picker(rect)
+            picker_hwnd = self._group_creation_window()
+            if picker_hwnd:
+                picker_rect = tuple(
+                    self._win32gui.GetWindowRect(picker_hwnd)
+                )
+                self._close_group_picker(picker_rect, picker_hwnd)
+            else:
+                self._close_group_picker(rect)
+            raise
         if self.groups_interrupted:
             return []
         if groups:
             self.groups_complete = complete
-        else:
-            groups = self._scan_session_groups(rect, should_stop)
-        if self.groups_interrupted:
-            return []
         self._record(
             "groups.synced",
             count=len(groups),
