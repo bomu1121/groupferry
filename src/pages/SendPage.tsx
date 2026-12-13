@@ -35,7 +35,7 @@ import {
   jobStatusLabel,
   truncate
 } from "../utils";
-import { Button, GroupAvatar, IconButton, Modal } from "../components/UI";
+import { Button, GroupAvatar, IconButton, Modal, useConfirmDialog } from "../components/UI";
 import { QuietLoad } from "../lib/quiet-load";
 
 type Notify = (message: string, kind?: "success" | "error" | "info") => void;
@@ -417,6 +417,7 @@ export function SendPage({
   const dismissedRuns = useRef<Set<string>>(new Set());
   const fileRef = useRef<HTMLInputElement>(null);
   const zoneRef = useRef<HTMLDivElement>(null);
+  const confirm = useConfirmDialog();
 
   const allowLive = dashboard?.allow_live_send ?? false;
   const segments = displaySegments(items);
@@ -562,7 +563,7 @@ export function SendPage({
     void pane.storage.set(GROUPS_KEY, JSON.stringify([...selectedGroups])).catch(() => {});
   }, [selectedGroups, storageLoaded]);
 
-  const loadGroups = useCallback(async () => {
+  const loadGroups = useCallback(async (reportError = false) => {
     try {
       const result = await groupsWithAvatars();
       setGroups(result.items);
@@ -571,17 +572,19 @@ export function SendPage({
         return new Set([...current].filter((id) => enabled.has(id)));
       });
     } catch (error) {
-      notify(error instanceof Error ? error.message : "群列表载入失败", "error");
+      if (reportError) notify(error instanceof Error ? error.message : "群列表载入失败", "error");
     } finally {
       setGroupsLoading(false);
     }
   }, [notify]);
 
   useEffect(() => {
-    void loadGroups();
-    const timer = window.setInterval(() => void loadGroups(), 10000);
+    void loadGroups(true);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") void loadGroups(false);
+    }, 10000);
     const wake = () => {
-      if (document.visibilityState !== "hidden") void loadGroups();
+      if (document.visibilityState !== "hidden") void loadGroups(false);
     };
     window.addEventListener("focus", wake);
     return () => {
@@ -841,7 +844,7 @@ export function SendPage({
       setRunEvents([]);
       setRunClock(Date.now());
       notify(
-        liveAgents > 0 ? "已交给微信端，正在按顺序发送" : "微信端离线，任务已排队",
+        liveAgents > 0 ? "已交给执行端，正在按顺序发送" : "执行端离线，任务已排队",
         "success"
       );
     } catch (error) {
@@ -853,7 +856,6 @@ export function SendPage({
 
   const cancelRun = async () => {
     if (!runBatch) return;
-    if (!window.confirm("取消这一趟？已经发出的内容不会撤回。")) return;
     setCancellingRun(true);
     try {
       const batch = await api.cancelBatch(runBatch.id);
@@ -864,6 +866,17 @@ export function SendPage({
     } finally {
       setCancellingRun(false);
     }
+  };
+
+  const requestCancelRun = () => {
+    if (!runBatch) return;
+    confirm.ask({
+      title: "取消这一趟？",
+      description: "还没发送的内容会停止。已经发出的消息不会撤回，正在处理的那一组可能仍会完成。",
+      confirmLabel: "取消发送",
+      tone: "danger",
+      action: cancelRun
+    });
   };
 
   const dismissRun = () => {
@@ -895,8 +908,8 @@ export function SendPage({
     : !allowLive
       ? "未开启真实发送总开关"
       : liveAgents > 0
-        ? "微信端在线"
-        : "离线排队";
+        ? "执行端在线"
+        : "执行端离线，任务排队";
 
   return (
     <>
@@ -939,7 +952,10 @@ export function SendPage({
                   <GroupAvatar url={group.avatar_url} name={group.name} size={26} />
                   <span className="pick-copy">
                     <strong>{group.name}</strong>
-                    {group.note && group.note !== "从微信会话自动同步" && <small>{group.note}</small>}
+                    {group.note &&
+                      !["从微信会话自动同步", "微信 · 自动同步"].includes(group.note) && (
+                        <small>{group.note}</small>
+                      )}
                   </span>
                 </button>
               );
@@ -1049,7 +1065,7 @@ export function SendPage({
                 events={runEvents}
                 now={runClock}
                 busy={cancellingRun}
-                onCancel={() => void cancelRun()}
+                onCancel={requestCancelRun}
                 onDismiss={dismissRun}
                 onOpenRecords={onOpenRecords}
               />
@@ -1308,6 +1324,8 @@ export function SendPage({
           {items.length > 5 && <span className="confirm-more">+{items.length - 5}</span>}
         </div>
       </Modal>
+
+      {confirm.dialog}
     </>
   );
 }

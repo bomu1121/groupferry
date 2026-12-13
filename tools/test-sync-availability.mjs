@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { resolveSyncAvailability } from "../src/lib/syncAvailability.ts";
+import {
+  humanizeGroupSyncError,
+  resolveSyncAvailability,
+} from "../src/lib/syncAvailability.ts";
 
 const cases = [
   {
@@ -48,3 +51,30 @@ for (const item of cases) {
 }
 
 console.log(`sync availability: ${cases.length} cases passed`);
+
+assert.match(
+  humanizeGroupSyncError("群同步失败：未找到微信 4.x 主窗口（是否已登录？）"),
+  /读取登录状态/,
+  "missing WeChat window becomes actionable login guidance"
+);
+assert.match(
+  humanizeGroupSyncError("执行端超过 3 分钟没有回应；请确认执行端在线后重试"),
+  /超过 3 分钟/,
+  "timeout becomes an explicit retry message"
+);
+assert.match(
+  humanizeGroupSyncError("群同步失败：微信提示存储空间已满，群同步被弹窗阻断"),
+  /磁盘空间不足/,
+  "storage blocker becomes actionable guidance"
+);
+assert.match(
+  humanizeGroupSyncError("群同步失败：没有找到「选择一个已有群」"),
+  /群选择器已经打开/,
+  "picker read failures do not imply the account has no groups"
+);
+assert.equal(
+  humanizeGroupSyncError("自定义错误"),
+  "自定义错误",
+  "unknown errors retain their detail"
+);
+console.log("sync error feedback: 5 cases passed");

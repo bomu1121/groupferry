@@ -236,6 +236,7 @@ export interface WeChatLocalStatus {
   avatar_count?: number;
   last_sync?: string | null;
   last_error?: string;
+  complete?: boolean;
   key_source?: string;
   poll_seconds?: number;
   running?: boolean;

@@ -31,9 +31,9 @@ interface Toast {
 
 const PAGE_TABS = [
   { key: "send" as const, label: "转发", icon: Send, shortcut: "1" },
-  { key: "harvest" as const, label: "拾图", icon: Images, shortcut: "4" },
-  { key: "records" as const, label: "记录", icon: History, shortcut: "2" },
-  { key: "groups" as const, label: "群", icon: UsersRound, shortcut: "3" }
+  { key: "harvest" as const, label: "拾图", icon: Images, shortcut: "2" },
+  { key: "records" as const, label: "记录", icon: History, shortcut: "3" },
+  { key: "groups" as const, label: "群", icon: UsersRound, shortcut: "4" }
 ];
 
 const SIDEBAR_WIDTH_KEY = "groupferry.shell.sidebar.width";
@@ -148,13 +148,20 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.closest("input, textarea, select, [contenteditable='true']") ||
+        document.querySelector(".modal-backdrop")
+      ) {
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "b") {
         event.preventDefault();
         toggleSidebar();
       }
       if ((event.ctrlKey || event.metaKey) && ["1", "2", "3", "4"].includes(event.key)) {
         event.preventDefault();
-        setView(({ "1": "send", "2": "records", "3": "groups", "4": "harvest" } as Record<string, ViewKey>)[event.key]);
+        setView(({ "1": "send", "2": "harvest", "3": "records", "4": "groups" } as Record<string, ViewKey>)[event.key]);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -207,10 +214,10 @@ export default function App() {
   const connectionLabel = !dashboard
     ? "正在连接"
     : !dashboard.allow_live_send
-      ? "微信未开启"
+      ? "发送总开关关闭"
       : liveAgents > 0
-        ? "微信端在线"
-        : "微信端离线";
+        ? "执行端在线"
+        : "执行端离线";
 
   const startSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -279,7 +286,7 @@ export default function App() {
             type="button"
             className={cn("shell-conn", connectionTone)}
             onClick={() => navigate("groups")}
-            title="查看微信端与群"
+            title="查看执行端与微信状态"
           >
             <span className="shell-conn-dot" />
             <span>{connectionLabel}</span>

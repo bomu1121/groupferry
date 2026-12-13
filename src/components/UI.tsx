@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
-import { Check, X } from "lucide-react";
+import { AlertTriangle, Check, X } from "lucide-react";
 import { cn } from "../utils";
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
@@ -50,7 +50,11 @@ export function Button({
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant; size?: ButtonSize }) {
   return (
-    <button className={cn("btn", `btn-${variant}`, `btn-${size}`, className)} {...props}>
+    <button
+      type={props.type ?? "button"}
+      className={cn("btn", `btn-${variant}`, `btn-${size}`, className)}
+      {...props}
+    >
       {children}
     </button>
   );
@@ -63,7 +67,13 @@ export function IconButton({
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
   return (
-    <button className={cn("icon-btn", className)} aria-label={label} title={label} {...props}>
+    <button
+      type={props.type ?? "button"}
+      className={cn("icon-btn", className)}
+      aria-label={label}
+      title={label}
+      {...props}
+    >
       {children}
     </button>
   );
@@ -85,7 +95,7 @@ export function Toggle({
       type="button"
       role="switch"
       aria-checked={checked}
-      aria-label={label}
+      aria-label={label || (checked ? "已开启" : "已关闭")}
       disabled={disabled}
       className={cn("toggle", checked && "is-on")}
       onClick={() => onChange(!checked)}
@@ -123,7 +133,8 @@ export function Modal({
   children,
   footer,
   onClose,
-  width = 540
+  width = 540,
+  className
 }: {
   open: boolean;
   title: string;
@@ -132,22 +143,86 @@ export function Modal({
   footer?: ReactNode;
   onClose: () => void;
   width?: number;
+  className?: string;
 }) {
+  const titleId = useId();
+  const descriptionId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const focusTimer = window.setTimeout(() => {
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      if (dialog.contains(document.activeElement)) return;
+      const preferred = dialog.querySelector<HTMLElement>("[autofocus], [data-autofocus]");
+      const first = dialog.querySelector<HTMLElement>(
+        "button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex='-1'])"
+      );
+      (preferred || first || dialog).focus({ preventScroll: true });
+    }, 0);
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusable = [...dialog.querySelectorAll<HTMLElement>(
+        "button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex='-1'])"
+      )].filter((element) => element.offsetParent !== null);
+      if (!focusable.length) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      previous?.focus({ preventScroll: true });
+    };
+  }, [open]);
+
   if (!open) return null;
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
-        className="modal"
-        style={{ maxWidth: width }}
+        ref={dialogRef}
+        className={cn("modal", className)}
+        style={{ width: `min(100%, ${width}px)` }}
         role="dialog"
         aria-modal="true"
-        aria-label={title}
+        aria-labelledby={titleId}
+        aria-describedby={description ? descriptionId : undefined}
+        tabIndex={-1}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="modal-head">
           <div>
-            <h2>{title}</h2>
-            {description && <p>{description}</p>}
+            <h2 id={titleId}>{title}</h2>
+            {description && <p id={descriptionId}>{description}</p>}
           </div>
           <IconButton label="关闭" onClick={onClose}>
             <X size={17} />
@@ -158,6 +233,71 @@ export function Modal({
       </div>
     </div>
   );
+}
+
+export interface ConfirmOptions {
+  title: string;
+  description: ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  tone?: "default" | "danger";
+  action: () => void | Promise<void>;
+}
+
+export function useConfirmDialog() {
+  const [request, setRequest] = useState<ConfirmOptions | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const dialog = (
+    <Modal
+      open={!!request}
+      title={request?.title || ""}
+      width={440}
+      onClose={() => {
+        if (!busy) setRequest(null);
+      }}
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => setRequest(null)} disabled={busy}>
+            {request?.cancelLabel || "取消"}
+          </Button>
+          <Button
+            variant={request?.tone === "danger" ? "danger" : "primary"}
+            disabled={busy}
+            onClick={async () => {
+              if (!request) return;
+              setBusy(true);
+              try {
+                await request.action();
+                setRequest(null);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {busy ? "处理中…" : request?.confirmLabel || "确认"}
+          </Button>
+        </>
+      }
+    >
+      {request && typeof request.description !== "string" ? (
+        <div className="confirm-message">{request.description}</div>
+      ) : (
+        <div className={cn("confirm-message", request?.tone === "danger" && "is-danger")}>
+          <AlertTriangle size={17} />
+          <p>{request?.description}</p>
+        </div>
+      )}
+    </Modal>
+  );
+
+  return {
+    ask: setRequest,
+    close: () => {
+      if (!busy) setRequest(null);
+    },
+    dialog
+  };
 }
 
 export function EmptyState({

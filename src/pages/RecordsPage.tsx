@@ -11,6 +11,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Search,
   Users,
   XCircle
 } from "lucide-react";
@@ -28,7 +29,7 @@ import {
   jobStatusLabel,
   relativeTime
 } from "../utils";
-import { Badge, Button, EmptyState, IconButton, Modal } from "../components/UI";
+import { Badge, Button, EmptyState, IconButton, Modal, useConfirmDialog } from "../components/UI";
 import { QuietLoad } from "../lib/quiet-load";
 
 type Notify = (message: string, kind?: "success" | "error" | "info") => void;
@@ -104,6 +105,9 @@ export function RecordsPage({
   const [rebuildTarget, setRebuildTarget] = useState<Batch | null>(null);
   const [rebuildMode, setRebuildMode] = useState<"keep" | "merge" | "single">("keep");
   const [rebuildBusy, setRebuildBusy] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [query, setQuery] = useState("");
+  const confirm = useConfirmDialog();
 
   const load = useCallback(async (showLoading = false) => {
     if (showLoading) setLoading(true);
@@ -115,7 +119,9 @@ export function RecordsPage({
         return result.items[0]?.id ?? null;
       });
     } catch (error) {
-      notify(error instanceof Error ? error.message : "记录载入失败", "error");
+      if (showLoading) {
+        notify(error instanceof Error ? error.message : "记录载入失败", "error");
+      }
     } finally {
       setLoading(false);
     }
@@ -123,7 +129,9 @@ export function RecordsPage({
 
   useEffect(() => {
     void load(true);
-    const timer = window.setInterval(() => void load(false), 5000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") void load(false);
+    }, 5000);
     return () => window.clearInterval(timer);
   }, [load]);
 
@@ -185,6 +193,11 @@ export function RecordsPage({
       : NaN;
   const duration = Number.isFinite(startedAt) && Number.isFinite(endedAt) ? endedAt - startedAt : NaN;
   const timelineEvents = [...batchEvents].reverse();
+  const visibleBatches = batches.filter((batch) => {
+    const needle = query.trim().toLocaleLowerCase("zh-CN");
+    if (!needle) return true;
+    return `${batch.title} ${batch.group_names.join(" ")}`.toLocaleLowerCase("zh-CN").includes(needle);
+  });
 
   const selectBatch = (id: string) => {
     setSelectedId(id);
@@ -195,8 +208,7 @@ export function RecordsPage({
     kind: "start" | "pause" | "resume" | "retry" | "cancel",
     batch: Batch
   ) => {
-    if (kind === "start" && !window.confirm(`现在开始发这一趟？\n${batch.group_names.join("、")}`)) return;
-    if (kind === "cancel" && !window.confirm("取消这一趟里还没发的群？正在发的那一组可能还会完成。")) return;
+    setActionBusy(true);
     try {
       if (kind === "start") await api.startBatch(batch.id, null);
       if (kind === "pause") await api.pauseBatch(batch.id);
@@ -210,7 +222,35 @@ export function RecordsPage({
       );
     } catch (error) {
       notify(error instanceof Error ? error.message : "操作失败", "error");
+    } finally {
+      setActionBusy(false);
     }
+  };
+
+  const requestAction = (kind: "start" | "pause" | "resume" | "retry" | "cancel", batch: Batch) => {
+    if (kind === "start") {
+      confirm.ask({
+        title: "现在开始发送？",
+        description: `任务会进入微信执行端，目标为 ${batch.group_names.slice(0, 4).join("、")}${
+          batch.group_names.length > 4 ? ` 等 ${batch.group_names.length} 个群` : ""
+        }。`,
+        confirmLabel: "开始发送",
+        tone: "danger",
+        action: () => action("start", batch)
+      });
+      return;
+    }
+    if (kind === "cancel") {
+      confirm.ask({
+        title: "取消这一趟？",
+        description: "还没发送的群会取消。正在发送的那一组可能仍会完成，已经发出的内容无法撤回。",
+        confirmLabel: "取消这一趟",
+        tone: "danger",
+        action: () => action("cancel", batch)
+      });
+      return;
+    }
+    void action(kind, batch);
   };
 
   const submitRebuild = async () => {
@@ -237,18 +277,28 @@ export function RecordsPage({
             <div className="side-head">
           <div className="side-title-row">
             <span className="side-title">记录</span>
-            <span className="side-count">{batches.length}</span>
+            <span className="side-count">{visibleBatches.length}</span>
           </div>
           <button type="button" className="side-link icon-only" onClick={() => void load(true)} title="刷新记录">
             <RefreshCw size={14} />
           </button>
         </div>
 
+        <label className="history-search">
+          <Search size={13} />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="搜索标题或群名"
+            aria-label="搜索发送记录"
+          />
+        </label>
+
         <div className={cn("side-scroll history-list", !loading && !batches.length && "is-empty")}>
           {loading && !batches.length ? (
             <QuietLoad label="正在翻记录…" compact />
-          ) : batches.length ? (
-            batches.map((batch) => (
+          ) : visibleBatches.length ? (
+            visibleBatches.map((batch) => (
               <button
                 type="button"
                 key={batch.id}
@@ -267,7 +317,9 @@ export function RecordsPage({
               </button>
             ))
           ) : (
-            <div className="side-empty"><p>还没有发送记录。</p></div>
+            <div className="side-empty">
+              <p>{batches.length ? "没有匹配的记录。" : "还没有发送记录。"}</p>
+            </div>
           )}
         </div>
 
@@ -314,22 +366,40 @@ export function RecordsPage({
                 <div className="view-actions record-actions">
                   <Badge tone={STATUS_TONE[selectedBatch.status]} dot>{batchStatusLabel(selectedBatch.status)}</Badge>
                   {selectedBatch.status === "ready" && (
-                    <Button size="sm" variant="primary" onClick={() => void action("start", selectedBatch)}>
-                      <Play size={13} fill="currentColor" /> 开始
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => requestAction("start", selectedBatch)}
+                      disabled={actionBusy}
+                    >
+                      <Play size={13} fill="currentColor" /> {actionBusy ? "处理中" : "开始"}
                     </Button>
                   )}
                   {["scheduled", "queued", "running"].includes(selectedBatch.status) && (
-                    <Button size="sm" onClick={() => void action("pause", selectedBatch)}>
+                    <Button
+                      size="sm"
+                      onClick={() => requestAction("pause", selectedBatch)}
+                      disabled={actionBusy}
+                    >
                       <CirclePause size={13} /> 暂停
                     </Button>
                   )}
                   {selectedBatch.status === "paused" && (
-                    <Button size="sm" variant="primary" onClick={() => void action("resume", selectedBatch)}>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => requestAction("resume", selectedBatch)}
+                      disabled={actionBusy}
+                    >
                       <Play size={13} /> 继续
                     </Button>
                   )}
                   {(selectedBatch.counts.failed || 0) > 0 && (
-                    <Button size="sm" onClick={() => void action("retry", selectedBatch)}>
+                    <Button
+                      size="sm"
+                      onClick={() => requestAction("retry", selectedBatch)}
+                      disabled={actionBusy}
+                    >
                       <RotateCcw size={13} /> 重发失败
                     </Button>
                   )}
@@ -346,7 +416,12 @@ export function RecordsPage({
                       </Button>
                     )}
                   {!["done", "partial", "cancelled"].includes(selectedBatch.status) && (
-                    <Button size="sm" variant="ghost" onClick={() => void action("cancel", selectedBatch)}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => requestAction("cancel", selectedBatch)}
+                      disabled={actionBusy}
+                    >
                       <XCircle size={13} /> 取消
                     </Button>
                   )}
@@ -628,6 +703,8 @@ export function RecordsPage({
           ))}
         </div>
       </Modal>
+
+      {confirm.dialog}
     </>
   );
 }

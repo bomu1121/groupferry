@@ -15,7 +15,7 @@ import { api } from "../api";
 import { AssetImage } from "../components/AssetImage";
 import type { Dashboard, HarvestImage, HarvestOverview, TargetGroup, WatchGroup } from "../types";
 import { cn, formatBytes, formatTime, relativeTime } from "../utils";
-import { Button, EmptyState, IconButton, Modal, Toggle } from "../components/UI";
+import { Button, EmptyState, IconButton, Modal, Toggle, useConfirmDialog } from "../components/UI";
 import { QuietLoad } from "../lib/quiet-load";
 
 type Notify = (message: string, kind?: "success" | "error" | "info") => void;
@@ -43,6 +43,9 @@ export function HarvestPage({
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [autoBusy, setAutoBusy] = useState(false);
+  const [pendingWatches, setPendingWatches] = useState<Set<string>>(() => new Set());
+  const confirm = useConfirmDialog();
 
   const online = !!dashboard?.allow_live_send && (dashboard?.online_live_agents ?? 0) > 0;
 
@@ -113,6 +116,18 @@ export function HarvestPage({
   };
 
   const toggleWatch = async (group: WatchGroup, enabled: boolean) => {
+    if (pendingWatches.has(group.id)) return;
+    setPendingWatches((current) => new Set(current).add(group.id));
+    setData((current) =>
+      current
+        ? {
+            ...current,
+            groups: current.groups.map((item) =>
+              item.id === group.id ? { ...item, enabled } : item
+            )
+          }
+        : current
+    );
     try {
       const updated = await api.updateWatchGroup(group.id, { enabled });
       setData((current) =>
@@ -122,30 +137,57 @@ export function HarvestPage({
       );
       await refreshDashboard();
     } catch (error) {
+      setData((current) =>
+        current
+          ? {
+              ...current,
+              groups: current.groups.map((item) =>
+                item.id === group.id ? { ...item, enabled: group.enabled } : item
+              )
+            }
+          : current
+      );
       notify(error instanceof Error ? error.message : "更新失败", "error");
+    } finally {
+      setPendingWatches((current) => {
+        const next = new Set(current);
+        next.delete(group.id);
+        return next;
+      });
     }
   };
 
-  const removeWatch = async (group: WatchGroup) => {
-    if (!window.confirm(`不再盯「${group.name}」？已经收下来的图会留着。`)) return;
-    try {
-      await api.deleteWatchGroup(group.id);
-      if (activeGroup === group.name) setActiveGroup(null);
-      await load(true);
-      await refreshDashboard();
-      notify("已经不盯这个群了", "info");
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "删除失败", "error");
-    }
+  const removeWatch = (group: WatchGroup) => {
+    confirm.ask({
+      title: `不再盯「${group.name}」？`,
+      description: "这个群会停止自动巡图，已经收下来的图片会保留。",
+      confirmLabel: "停止盯群",
+      tone: "danger",
+      action: async () => {
+        try {
+          await api.deleteWatchGroup(group.id);
+          if (activeGroup === group.name) setActiveGroup(null);
+          await load(true);
+          await refreshDashboard();
+          notify("已经不盯这个群了", "info");
+        } catch (error) {
+          notify(error instanceof Error ? error.message : "删除失败", "error");
+        }
+      }
+    });
   };
 
   const toggleAuto = async (enabled: boolean) => {
+    if (autoBusy) return;
+    setAutoBusy(true);
     try {
       await api.setHarvestEnabled(enabled);
       setData((current) => (current ? { ...current, settings: { enabled } } : current));
       notify(enabled ? "自动巡群已打开" : "自动巡群已暂停", "info");
     } catch (error) {
       notify(error instanceof Error ? error.message : "切换失败", "error");
+    } finally {
+      setAutoBusy(false);
     }
   };
 
@@ -239,6 +281,7 @@ export function HarvestPage({
                 </div>
                 <Toggle
                   checked={!!data?.settings.enabled}
+                  disabled={autoBusy}
                   onChange={(next) => void toggleAuto(next)}
                   label="自动巡群"
                 />
@@ -284,10 +327,15 @@ export function HarvestPage({
                       <span className="watch-tools">
                         <Toggle
                           checked={group.enabled}
+                          disabled={pendingWatches.has(group.id)}
                           onChange={(next) => void toggleWatch(group, next)}
                           label={`${group.enabled ? "暂停" : "恢复"} ${group.name}`}
                         />
-                        <IconButton label="不再盯这个群" onClick={() => void removeWatch(group)}>
+                        <IconButton
+                          label="不再盯这个群"
+                          disabled={pendingWatches.has(group.id)}
+                          onClick={() => removeWatch(group)}
+                        >
                           <Trash2 size={13} />
                         </IconButton>
                       </span>
@@ -306,7 +354,7 @@ export function HarvestPage({
             <div className="side-foot">
               <div className={cn("harvest-side-status", online ? "is-on" : "is-off")}>
                 <span className="status-dot" />
-                {online ? "微信端在线" : "微信端离线"}
+                {online ? "执行端在线" : "执行端离线"}
               </div>
               <Button
                 className="wide-button"
@@ -334,6 +382,7 @@ export function HarvestPage({
                     <button
                       type="button"
                       className={cn(scope === "all" && "is-active")}
+                      aria-pressed={scope === "all"}
                       onClick={() => setScope("all")}
                     >
                       全部
@@ -341,6 +390,7 @@ export function HarvestPage({
                     <button
                       type="button"
                       className={cn(scope === "new" && "is-active")}
+                      aria-pressed={scope === "new"}
                       onClick={() => setScope("new")}
                     >
                       只看新
@@ -381,6 +431,7 @@ export function HarvestPage({
                     <button
                       type="button"
                       className={cn(!activeGroup && "is-active")}
+                      aria-pressed={!activeGroup}
                       onClick={() => setActiveGroup(null)}
                     >
                       全部群
@@ -390,6 +441,7 @@ export function HarvestPage({
                         key={group.id}
                         type="button"
                         className={cn(activeGroup === group.name && "is-active")}
+                        aria-pressed={activeGroup === group.name}
                         onClick={() => setActiveGroup(group.name)}
                       >
                         {group.name}
@@ -599,6 +651,8 @@ export function HarvestPage({
           )}
         </div>
       </Modal>
+
+      {confirm.dialog}
     </>
   );
 }
