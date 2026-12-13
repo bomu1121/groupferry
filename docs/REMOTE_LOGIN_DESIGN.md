@@ -73,7 +73,7 @@ idle
 
 | 方法 | 作用 |
 | --- | --- |
-| `POST /v1/groupferry/rooms` | 创建 12 小时房间，返回 `room/host_token/runner_code/ttl_seconds` |
+| `POST /v1/groupferry/rooms` | 创建空闲 12 小时房间，返回 `room/host_token/runner_code/ttl_seconds` |
 | `POST /v1/groupferry/rooms/{room}/poll` | 宿主长轮询取一个待转发请求，最多等 25 秒 |
 | `POST /v1/groupferry/rooms/{room}/reply` | 宿主回传状态码、Content-Type、原始响应体 |
 | `POST /v1/groupferry/rooms/{room}/call` | 执行端提交 method/path/body，最多等 45 秒 |
@@ -84,7 +84,7 @@ idle
 - 请求体、响应体上限 12 MiB；中继进程整体 JSON body 上限 64 MiB。
 - 房间最多 64 个；每个房间最多 1 个宿主轮询者、1 个执行端配对码、8 条在途/排队请求。
 - `runner_code` 只给执行端；`host_token` 只给宿主。中继不保存宿主执行端令牌，宿主转发时才注入。
-- 房间只在内存里，进程重启即失效；重新生成配对即可。
+- 房间凭证持久化在同步服务器数据目录；进程重启后恢复。宿主或执行端有活动时会刷新空闲计时，因此持续使用不会在 12 小时处强制断开。
 
 ### 3.4 为什么宿主还要把请求转发到自己的 `127.0.0.1:8788`
 
@@ -113,7 +113,7 @@ idle
 - 演练模式执行端不能抓取二维码；面板只对 `mode=live` 且心跳声明 `capabilities.login=true` 的执行端开放登录按钮。
 - 远端桌面必须解锁并保持交互会话；锁屏、RDP 断开、会话 0 都可能黑屏。
 - 中继只转发 `/api/runner/*`，执行端无法借中继访问云同步库、管理接口或任意 URL。
-- 配对码是短期凭证；不要发公开群。房间到期后重新生成。
+- 配对码是执行端凭证；不要发公开群。连续 12 小时无宿主和执行端活动后才会过期。
 - 插件面板不直接联网；所有中继调用都在宿主 `groupferry.runner` 能力后面。
 
 ## 6. 失败矩阵
@@ -203,6 +203,19 @@ UI 自动化只能在**有交互桌面的登录会话**里看到微信。注册�
 任务只在当前用户登录时运行；换配对码后重跑一次即可覆盖。移除用
 `.\scripts\install-autostart.ps1 -Uninstall`。
 
+### 11.1 自动跟随配对与崩溃恢复
+
+固定传入 `-Room` 和 `-Code` 的任务无法跟随面板后来生成的新配对。长期部署改用中继守护任务：
+
+```powershell
+.\scripts\install-relay-supervisor.ps1 `
+  -PythonExe "C:\py312\python.exe" `
+  -RunnerRoot "C:\groupferry-runner" `
+  -RelayStatePath "C:\YebianSync\data\groupferry-relay.json"
+```
+
+守护进程读取同步服务器持久化的房间状态，选择最近仍有效的房间启动执行端。面板生成新配对后，已验证中的宿主或执行端活动会刷新房间状态，守护进程自动停止旧执行端并切换到新房间。子进程异常退出后约 3 秒重启，`GroupFerryRunner` 计划任务每分钟巡查一次并负责拉起守护进程本身。守护任务仍使用当前用户的登录会话与 `pythonw.exe`，不会引入可见控制台，也不能改成 session 0 服务。
+
 **必须用 pythonw，不能用 python**：`python.exe` 会带一个黑色控制台窗口，它会盖住
 微信主窗口，截图和点击全部落在控制台上，表现为“找不到微信主窗口”而实际微信好好的。
 `install-autostart.ps1` 现在生成 `runner-autostart.py` 并用 `pythonw.exe` 启动，
@@ -225,9 +238,11 @@ stdout/stderr 重定向到 `runner\runner.log`；手工部署时也必须用 `py
 
 ### 12.1 结论
 
-取码不再由 runner 的固定脚本独自完成。宿主点「获取登录二维码」后，runner 先把桌面
-交给远端 `dsh`（DeepSeek Harness）agent；agent 自己决定调用哪个窄工具、是否移开遮挡
-窗口、是否聚焦登录卡，最后把结果写回契约文件。确定性 probe 只做两件事：
+宿主点「获取登录二维码」后，runner 直接读取微信登录窗口、截取二维码并通过中继回传。
+这是默认且完整的产品路径，不依赖外部 Agent，也不需要人工再次触发。
+
+可选 `dsh`（DeepSeek Harness）Agent 只用于桌面严重遮挡、自动窗口恢复仍无法解释的
+异常环境。必须显式设置 `GROUPFERRY_LOGIN_AGENT=dsh` 才会加载，默认关闭。启用后：
 
 - agent 无结果/超时/状态模糊时回退；
 - agent 返回 `qr_ready` 后，用低成本 probe 轮询 `scanned / logged_in`。
@@ -248,7 +263,8 @@ stdout/stderr 重定向到 `runner\runner.log`；手工部署时也必须用 `py
 
 ### 12.2 触发策略
 
-- 新 session：先跑一次 agent；agent 成功拿到 `qr_ready/scanned/logged_in` 就直接上报。
+- 新 session：runner 先直接 probe；拿到 `qr_ready/scanned/logged_in` 就立即上报。
+- 只有显式启用外部 Agent 且直接 probe 处于遮挡/模糊状态时，才调用一次兜底 Agent。
 - agent 返回 `waiting_agent/failed/expired`：回退确定性 probe，避免把模糊桌面直接报死。
 - 已经展示 `qr_ready/scanned` 后，probe 的瞬时 `waiting_agent/failed` **不覆盖**宿主上的
   实时二维码；只有歧义持续 25 秒才重试 agent，避免用户扫码期间二维码被撤掉。
@@ -295,6 +311,15 @@ agent 不允许发消息、退出登录、结束微信进程，也不允许点�
   `invalid window handle`。现在 `_login_windows` 跳过消失窗口，`login_probe` 对单候选
   失败继续并重试；`agent_tools probe` 失败也写 `failed` 契约文件，`status` 不再返回
   `missing`。
+- **最近会话冒充群列表**：群选择面板打开失败时，旧实现会自动扫描最近聊天并上报，
+  把 3 条最近会话留在群列表。现在只接受「发起群聊 → 选择一个已有群」中的行，
+  群名 OCR 不完整时用左侧头像确认；选择面板无法打开会回报失败，不再静默降级。
+- **GDI 截图看不到 Qt 群面板**：微信 4.x 的 GPU 内容在部分桌面环境中通过普通抓屏会变成
+  空白。登录卡、群入口和群选择列表现在优先用 Windows Graphics Capture 读取窗口自身帧；
+  WGC 不可用时才回退到普通截图。
+- **磁盘满弹窗挡住群列表**：微信提示文案可能是「存储空间不足」或「存储空间已满」。
+  执行端启动时会清理可重建缓存；同步前用 WGC OCR 检查中央弹窗，清不掉时回报明确的
+  存储空间错误，而不是继续点击并误报“找不到群入口”。
 - **snapshot 被 PNG 锁拖死**：`snapshot.png` 被占用时仍写 `snapshot.json`，窗口列表和
   blockers 照常给 agent。
 - **控制台盖住登录卡**：`dsh` 子进程用 `CREATE_NO_WINDOW`；`TEMP/TMP=C:\Temp`；手工
@@ -304,7 +329,7 @@ agent 不允许发消息、退出登录、结束微信进程，也不允许点�
 
 ### 12.6 验收
 
-- runner 单测 **51 passed / 0 failed**。
+- runner 单测 **64 passed / 0 failed**。
 - 远端 15:33:56 开始巡群，15:34:05 被登录请求中断，agent 15:34:32 上报 `logged_in`。
 - 15:35:08 再次请求登录，15:35:35 到达 `logged_in`；agent 用时 **24.5s**，端到端 **27s**。
 - 远端 probe 在已登录桌面返回 `logged_in`；relay `connected=true / agent_online=true`。
@@ -323,4 +348,5 @@ agent 不允许发消息、退出登录、结束微信进程，也不允许点�
 - 通过 SSH 直接运行 `agent_tools.py probe` 会落在**会话 0**，只能看到 SSH 自己的控制台，
   看不到会话 1 的微信窗口，通常只返回 `starting_wechat` 或 `screen grab failed`。判断
   登录状态必须看会话 1 里 runner 上报的 `loginStatus`，不能用 SSH probe 代替。
-- 巡群仍有独立的「打开会话后群名校验失败：识别为无法识别」问题，不在取码链路内。
+- 完整群列表仍需在微信保持登录时做一次真机确认；登录卡停在手机确认阶段时，执行端会
+  返回 `scanned`，不会提前报告 `logged_in`。
