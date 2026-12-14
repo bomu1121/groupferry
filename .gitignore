@@ -7,6 +7,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+.tmp/
 *.log
 scripts/runner-autostart.cmd
 .DS_Store
