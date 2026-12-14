@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Merge forward across scroll pages: the runner now selects the newest N staged messages while scrolling through the chat history instead of requiring all N to fit in one OCR viewport. It verifies each checkbox, backs off when a page scrolls past the selected block, and cancels an incomplete multi-select with Escape, so a large image batch no longer stops at «消息区只识别到 2 条消息».
+
 - Rebuild as merged or single: the records page「重建」now opens a choice dialog (keep the original setting / merge everything / send every item separately). Batch snapshots keep each item `mode`, and `rebuildBatch` accepts `keep | merge | single`, so an already-cancelled merge batch can be rebuilt as single sends without going back to the composer. The record「方式」stat now reports the real segmented mode instead of assuming every multi-item batch was merged.
 
 - Simplify the panel chrome: the send page is now two columns (target rail + composer), the right-side “发送检查” inspector is gone, and the empty state is a single drop box. The duplicated “素材篮预览” and three-step send guide were removed, while `发送前会再确认一次` only appears in the confirmation dialog.

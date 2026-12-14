@@ -127,6 +127,43 @@ def _pixels_differ(before, after, threshold: float = 1.5) -> bool:
     return sum(ImageStat.Stat(diff).mean) / 3 > threshold
 
 
+def _crop_distance(before, after, shift: int = 2) -> float:
+    """Mean pixel distance between two small crops, tolerating a 1-2px shift.
+
+    WeChat redraws message rows at slightly different sub-pixel offsets after
+    scrolling. A raw crop comparison then treats the same checkbox as a
+    different one, which would make the merge selection click a ticked row a
+    second time and deselect it.
+    """
+    if before is None or after is None:
+        return float("inf")
+    if getattr(before, "size", None) != getattr(after, "size", None):
+        return float("inf")
+    import numpy as np
+
+    left = np.asarray(before.convert("L"), dtype=np.int16)
+    right = np.asarray(after.convert("L"), dtype=np.int16)
+    if left.shape != right.shape:
+        return float("inf")
+    height, width = left.shape
+    best = float("inf")
+    for dy in range(-shift, shift + 1):
+        for dx in range(-shift, shift + 1):
+            left_x = max(0, dx)
+            left_y = max(0, dy)
+            right_x = max(0, -dx)
+            right_y = max(0, -dy)
+            overlap_w = width - abs(dx)
+            overlap_h = height - abs(dy)
+            if overlap_w <= 0 or overlap_h <= 0:
+                continue
+            diff = left[
+                left_y : left_y + overlap_h, left_x : left_x + overlap_w
+            ] - right[right_y : right_y + overlap_h, right_x : right_x + overlap_w]
+            best = min(best, float(np.mean(np.abs(diff))))
+    return best
+
+
 def _normalize(value: str) -> str:
     text = (value or "").strip()
     # WeChat renders some group names with compatibility characters that the
@@ -2452,21 +2489,281 @@ class VisualAdapter:
     def _select_recent_messages(
         self, rect: tuple[int, int, int, int], count: int, rows: list[dict[str, Any]]
     ) -> int:
-        left, top, right, bottom = rect
+        if count <= 0:
+            raise SafetyError("合并转发至少要选择一条消息")
+        left, _top, right, _bottom = rect
         width = right - left
         messages = [row for row in rows if row["kind"] == "message"]
-        if len(messages) < count:
-            raise SafetyError(f"消息区只识别到 {len(messages)} 条消息，少于要合并的 {count} 条")
-        # In multi-select mode every row grows a round checkbox on the left
-        # edge of the message panel. The right-clicked row is already ticked,
-        # so only the rows above it need a click.
+        if not messages:
+            raise SafetyError("消息区没有识别到可合并的消息")
         circle_x = left + int(round(width * 0.405))
+        try:
+            selected = self._select_recent_messages_paged(rect, count, messages, circle_x)
+        except Exception:
+            # Leave WeChat in its normal chat view instead of a half-selected
+            # multi-select session that would swallow the next user action.
+            self._press(_VK_ESCAPE)
+            time.sleep(0.4)
+            self._record("merge.selection_cancelled", circle_x=circle_x)
+            raise
+        self._record("merge.selected", count=selected, circle_x=circle_x)
+        return selected
+
+    def _park_pointer(self, rect: tuple[int, int, int, int]) -> None:
+        """Move the cursor off message rows so hover styling cannot skew crops."""
+        left, top, right, _bottom = rect
+        try:
+            ctypes.windll.user32.SetCursorPos(
+                int(left + (right - left) / 2),
+                int(top + 12),
+            )
+        except Exception:
+            pass
+
+    def _message_area_digest(self, rect: tuple[int, int, int, int]) -> bytes:
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        content_top = top + int(height * 0.10)
+        content_bottom = bottom - int(height * 0.26)
+        box = (
+            left + int(width * 0.38),
+            content_top,
+            right - int(width * 0.06),
+            content_bottom,
+        )
+        content = self._grab(box).convert("L").resize((160, 120)).tobytes()
+        # The scrollbar can keep moving even when two pages of images look
+        # identical, so include its strip in the "did we scroll?" check.
+        scrollbar = self._grab(
+            (right - int(width * 0.03), content_top, right - 4, content_bottom)
+        ).convert("L").resize((8, 120)).tobytes()
+        return content + scrollbar
+
+    def _checkbox_crop(
+        self,
+        rect: tuple[int, int, int, int],
+        row: dict[str, Any],
+        circle_x: int,
+    ):
+        radius = max(8, int(round(10 * self._ui_scale())))
+        center_y = int((row["y1"] + row["y2"]) / 2)
+        box = (
+            int(circle_x) - radius,
+            center_y - radius,
+            int(circle_x) + radius + 1,
+            center_y + radius + 1,
+        )
+        return self._grab(box).convert("L")
+
+    @staticmethod
+    def _checkbox_state(
+        patch,
+        selected_templates: list[Any],
+        unselected_templates: list[Any],
+    ) -> bool | None:
+        """Classify one checkbox crop against known ticked/unticked samples.
+
+        Comparing with both samples copes with light/dark themes and DPI
+        changes without hard-coding WeChat's accent colour.
+        """
+        if patch is None:
+            return None
+        nearest_selected = min(
+            (_crop_distance(patch, item) for item in selected_templates),
+            default=float("inf"),
+        )
+        nearest_unselected = min(
+            (_crop_distance(patch, item) for item in unselected_templates),
+            default=float("inf"),
+        )
+        if selected_templates and unselected_templates:
+            if abs(nearest_selected - nearest_unselected) < 1.0:
+                return None
+            return nearest_selected < nearest_unselected
+        if selected_templates:
+            return nearest_selected <= 6.0
+        return None
+
+    def _select_recent_messages_paged(
+        self,
+        rect: tuple[int, int, int, int],
+        count: int,
+        messages: list[dict[str, Any]],
+        circle_x: int,
+    ) -> int:
+        """Tick the newest ``count`` messages, scrolling up as needed.
+
+        A chat only exposes one viewport to OCR. Selecting 87 images therefore
+        has to carry the selection across scroll pages instead of treating the
+        two visible rows as the whole history.
+        """
+        width = rect[2] - rect[0]
+        height = rect[3] - rect[1]
+        wheel_x = rect[0] + int(width * 0.62)
+        wheel_y = rect[1] + int(height * 0.45)
+
+        self._park_pointer(rect)
+        anchor = messages[-1]
+        anchor_patch = self._checkbox_crop(rect, anchor, circle_x)
+        unselected_templates = [
+            patch
+            for patch in (
+                self._checkbox_crop(rect, row, circle_x)
+                for row in list(reversed(messages[:-1]))[:3]
+            )
+            if patch is not None
+        ]
+        # WeChat normally ticks the right-clicked row as soon as 多选 opens.
+        # If this install did not, the anchor crop still matches the empty
+        # checkboxes above it; click it once before extending the selection.
+        if anchor_patch is not None and unselected_templates:
+            nearest_unselected = min(
+                _crop_distance(anchor_patch, item) for item in unselected_templates
+            )
+            if nearest_unselected <= 3.5:
+                self._click(circle_x, int((anchor["y1"] + anchor["y2"]) / 2))
+                time.sleep(0.45)
+                self._park_pointer(rect)
+                anchor_patch = self._checkbox_crop(rect, anchor, circle_x)
+        selected_templates = [anchor_patch] if anchor_patch is not None else []
         selected = 1
-        for row in reversed(messages[-count:-1]):
-            self._click(circle_x, int((row["y1"] + row["y2"]) / 2))
-            selected += 1
-            time.sleep(0.45)
-        self._record("merge.selected", count=selected, message_rows=len(messages), circle_x=circle_x)
+        pages = 0
+        up_steps = -4
+        down_attempts = 0
+        idle_up = 0
+        max_pages = max(20, count * 3 + 20)
+
+        while selected < count and pages < max_pages:
+            self._park_pointer(rect)
+            current = [
+                row for row in self._message_rows(rect) if row["kind"] == "message"
+            ]
+            if not current:
+                raise SafetyError(
+                    f"多选时只选到 {selected} 条，少于要合并的 {count} 条；"
+                    "已退出多选，没有发送"
+                )
+            patches = [self._checkbox_crop(rect, row, circle_x) for row in current]
+            states = [
+                self._checkbox_state(patch, selected_templates, unselected_templates)
+                for patch in patches
+            ]
+
+            # Selection always runs newest -> oldest, so ticked rows form one
+            # contiguous block at the bottom of the viewport. Anything above
+            # that block is still unselected.
+            suffix_start = len(current)
+            for index in range(len(current) - 1, -1, -1):
+                if states[index] is not True:
+                    break
+                suffix_start = index
+            if suffix_start > 0:
+                for index in range(min(suffix_start, 3)):
+                    patch = patches[index]
+                    if patch is not None:
+                        unselected_templates.append(patch)
+                if len(unselected_templates) > 8:
+                    del unselected_templates[1:-7]
+
+            if suffix_start == len(current):
+                # The scroll overshot the oldest ticked row. Move back down
+                # until the selected block is visible again; no clicks here.
+                down_attempts += 1
+                if down_attempts > 40:
+                    raise SafetyError(
+                        f"多选时只选到 {selected} 条，少于要合并的 {count} 条；"
+                        "已退出多选，没有发送"
+                    )
+                # A full up-step may be larger than the viewport. Recover with
+                # a smaller down-step so the oldest selected row cannot be
+                # skipped, then use a gentler up-step on the next page.
+                up_steps = min(-1, up_steps + 1)
+                before = self._message_area_digest(rect)
+                self._wheel(wheel_x, wheel_y, 1)
+                time.sleep(0.55)
+                if self._message_area_digest(rect) == before:
+                    raise SafetyError(
+                        f"多选时只选到 {selected} 条，少于要合并的 {count} 条；"
+                        "已退出多选，没有发送"
+                    )
+                pages += 1
+                continue
+
+            down_attempts = 0
+            clicked = 0
+            for index in range(suffix_start - 1, -1, -1):
+                if selected >= count:
+                    break
+                if states[index] is True:
+                    continue
+                row = current[index]
+                row_y = int((row["y1"] + row["y2"]) / 2)
+                before_patch = patches[index]
+                self._click(circle_x, row_y)
+                time.sleep(0.35)
+                self._park_pointer(rect)
+                after_patch = self._checkbox_crop(rect, row, circle_x)
+                if (
+                    before_patch is not None
+                    and after_patch is not None
+                    and _crop_distance(before_patch, after_patch) <= 2.0
+                ):
+                    self._click(circle_x, row_y)
+                    time.sleep(0.35)
+                    self._park_pointer(rect)
+                    after_patch = self._checkbox_crop(rect, row, circle_x)
+                    if (
+                        before_patch is not None
+                        and after_patch is not None
+                        and _crop_distance(before_patch, after_patch) <= 2.0
+                    ):
+                        raise SafetyError(
+                            f"多选时第 {selected + 1} 条没有勾上，已退出多选，没有发送"
+                        )
+                if after_patch is not None:
+                    selected_templates.append(after_patch)
+                    if len(selected_templates) > 8:
+                        del selected_templates[1:-7]
+                states[index] = True
+                selected += 1
+                clicked += 1
+            self._record(
+                "merge.select_page",
+                selected=selected,
+                page=pages,
+                visible=len(current),
+                clicked=clicked,
+            )
+            if selected >= count:
+                break
+
+            before = self._message_area_digest(rect)
+            self._wheel(wheel_x, wheel_y, up_steps)
+            time.sleep(0.6)
+            after = self._message_area_digest(rect)
+            if after == before:
+                idle_up += 1
+                if idle_up >= 2:
+                    raise SafetyError(
+                        f"多选时只选到 {selected} 条，少于要合并的 {count} 条；"
+                        "暂存会话里没有更多历史消息"
+                    )
+                self._wheel(wheel_x, wheel_y, up_steps)
+                time.sleep(0.6)
+                if self._message_area_digest(rect) == before:
+                    raise SafetyError(
+                        f"多选时只选到 {selected} 条，少于要合并的 {count} 条；"
+                        "暂存会话里没有更多历史消息"
+                    )
+            else:
+                idle_up = 0
+            pages += 1
+
+        if selected < count:
+            raise SafetyError(
+                f"多选时只选到 {selected} 条，少于要合并的 {count} 条；"
+                "已退出多选，没有发送"
+            )
         return selected
 
     def _forward_dialog_target(self, target: str) -> None:
@@ -2566,13 +2863,14 @@ class VisualAdapter:
         time.sleep(0.6)
         rows = self._message_rows(rect)
         messages = [row for row in rows if row["kind"] == "message"]
-        if len(messages) < count:
-            raise SafetyError(f"消息区只识别到 {len(messages)} 条消息，少于要合并的 {count} 条")
+        if not messages:
+            raise SafetyError("消息区没有识别到可合并的消息")
         self._record("merge.anchor", via="row", y=messages[-1]["y1"], text=messages[-1]["text"])
         self._enter_multiselect(rect, messages[-1])
         bar = self._wait_window_word(("合并转发",), timeout=6.0, min_score=0.25)
         rows = self._message_rows(rect)
         selected = self._select_recent_messages(rect, count, rows)
+        bar = self._wait_window_word(("合并转发",), timeout=4.0, min_score=0.25)
         self._click_item(bar)
         self._record("merge.action", count=selected)
         time.sleep(1.3)
