@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -87,10 +88,12 @@ function modeLabel(items: DraftItem[]): string {
 }
 
 export function RecordsPage({
+  nav,
   dashboard,
   notify,
   refreshDashboard
 }: {
+  nav?: ReactNode;
   dashboard: Dashboard | null;
   notify: Notify;
   refreshDashboard: () => Promise<void>;
@@ -271,10 +274,10 @@ export function RecordsPage({
 
   return (
     <>
-      <aside className="shell-sidebar" aria-label="发送记录">
+      <aside className="wf-sidebar shell-sidebar" aria-label="发送记录">
         <div className="shell-sidebar-inner">
-          <div className="side-nav">
-            <div className="side-head">
+          {nav}
+          <div className="wf-sidebar-head side-head">
           <div className="side-title-row">
             <span className="side-title">记录</span>
             <span className="side-count">{visibleBatches.length}</span>
@@ -284,7 +287,7 @@ export function RecordsPage({
           </button>
         </div>
 
-        <label className="history-search">
+        <label className="history-search wf-search wf-sidebar-search">
           <Search size={13} />
           <input
             value={query}
@@ -294,7 +297,7 @@ export function RecordsPage({
           />
         </label>
 
-        <div className={cn("side-scroll history-list", !loading && !batches.length && "is-empty")}>
+        <div className={cn("wf-sidebar-nav side-scroll history-list", !loading && !batches.length && "is-empty")}>
           {loading && !batches.length ? (
             <QuietLoad label="正在翻记录…" compact />
           ) : visibleBatches.length ? (
@@ -323,16 +326,15 @@ export function RecordsPage({
           )}
         </div>
 
-        <div className="side-foot">
+        <div className="wf-sidebar-footer side-foot">
           {!!dashboard?.pending_batches && (
             <p className="side-hint">{dashboard.pending_batches} 趟还在队列里</p>
           )}
-            </div>
           </div>
         </div>
       </aside>
 
-      <main className="shell-main">
+      <main className="wf-main shell-main">
         <div className="shell-main-frame">
           <div className="shell-view">
             <div className="view-scroll">
@@ -348,22 +350,16 @@ export function RecordsPage({
             </div>
           ) : (
             <>
-              <header className="view-head record-head">
-                <div>
-                  <div className="record-kicker">
-                    <span>{formatTime(selectedBatch.created_at)}</span>
-                    {selectedBatch.execution_mode === "simulated" && <span className="quiet-tag">演练</span>}
-                  </div>
-                  <h1>{selectedBatch.title}</h1>
-                  <p className="record-target-line">
-                    <span>{selectedBatch.total} 个群</span>
-                    <span>
-                      {selectedBatch.group_names.slice(0, 3).join("、") || "还没有目标群"}
-                      {selectedBatch.group_names.length > 3 ? ` 等 ${selectedBatch.group_names.length} 个` : ""}
-                    </span>
-                  </p>
-                </div>
-                <div className="view-actions record-actions">
+              <header className="wf-content-toolbar record-head">
+                <span className="wf-content-toolbar-title">{selectedBatch.title}</span>
+                <span className="wf-content-toolbar-meta">
+                  {formatTime(selectedBatch.created_at)} · {selectedBatch.total} 个群
+                  {" · "}
+                  {selectedBatch.group_names.slice(0, 3).join("、") || "还没有目标群"}
+                  {selectedBatch.group_names.length > 3 ? ` 等 ${selectedBatch.group_names.length} 个` : ""}
+                  {selectedBatch.execution_mode === "simulated" ? " · 演练" : ""}
+                </span>
+                <div className="wf-content-toolbar-actions record-actions">
                   <Badge tone={STATUS_TONE[selectedBatch.status]} dot>{batchStatusLabel(selectedBatch.status)}</Badge>
                   {selectedBatch.status === "ready" && (
                     <Button

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import {
   ArrowDown,
   ArrowRight,
@@ -11,7 +12,8 @@ import {
   Send,
   Trash2,
   Type,
-  UploadCloud
+  UploadCloud,
+  X
 } from "lucide-react";
 import { api, groupsWithAvatars } from "../api";
 import { AssetImage } from "../components/AssetImage";
@@ -381,6 +383,7 @@ function RunCard({
 }
 
 export function SendPage({
+  nav,
   dashboard,
   notify,
   onOpenGroups,
@@ -388,6 +391,7 @@ export function SendPage({
   initialDraftId,
   onDraftConsumed
 }: {
+  nav?: ReactNode;
   dashboard: Dashboard | null;
   notify: Notify;
   onOpenGroups: () => void;
@@ -913,10 +917,10 @@ export function SendPage({
 
   return (
     <>
-      <aside className="shell-sidebar" aria-label="发往的群">
+      <aside className="wf-sidebar shell-sidebar" aria-label="发往的群">
         <div className="shell-sidebar-inner">
-          <div className="side-nav">
-            <div className="side-head">
+          {nav}
+          <div className="wf-sidebar-head side-head">
           <div className="side-title-row">
             <span className="side-title">发往</span>
             <span className="side-count">{selectedGroupList.length}/{enabledGroups.length}</span>
@@ -930,12 +934,13 @@ export function SendPage({
                 else setSelectedGroups(new Set(enabledGroups.map((group) => group.id)));
               }}
             >
-              {selectedGroupList.length === enabledGroups.length ? "取消" : "全选"}
+              {selectedGroupList.length === enabledGroups.length ? <X size={13} /> : <Check size={13} />}
+              <span>{selectedGroupList.length === enabledGroups.length ? "取消" : "全选"}</span>
             </button>
           )}
         </div>
 
-        <div className={cn("side-scroll", !groupsLoading && !enabledGroups.length && "is-empty")}>
+        <div className={cn("wf-sidebar-nav side-scroll", !groupsLoading && !enabledGroups.length && "is-empty")}>
           {groupsLoading && !enabledGroups.length ? (
             <QuietLoad label="正在载入群列表…" compact />
           ) : enabledGroups.length ? (
@@ -968,7 +973,7 @@ export function SendPage({
           )}
         </div>
 
-        <div className="side-foot">
+        <div className="wf-sidebar-footer side-foot">
           <span className={cn("send-status", allowLive && liveAgents > 0 ? "is-online" : "is-idle")}>
             <span className="status-dot" />
             {statusText}
@@ -988,12 +993,11 @@ export function SendPage({
               <ArrowRight size={12} />
             </button>
           ) : null}
-            </div>
           </div>
         </div>
       </aside>
 
-      <main className="shell-main">
+      <main className="wf-main shell-main">
         <div className="shell-main-frame">
           <div
             className={cn("shell-view", dragActive && "is-file-drag")}
@@ -1016,35 +1020,45 @@ export function SendPage({
               void addFiles(Array.from(event.dataTransfer.files));
             }}
           >
-            <header className="view-head send-head">
-            <div>
-              <h1>转发</h1>
-            </div>
-            <div className="view-actions">
-              {!!items.length && (
-                <>
-                  <button type="button" className="tool-link" onClick={() => fileRef.current?.click()} disabled={uploading}>
-                    <ImagePlus size={15} />
+            {!!items.length && (
+              <header className="wf-content-toolbar send-head">
+                <span className="wf-content-toolbar-title">素材篮</span>
+                <span className="wf-content-toolbar-meta">{itemSummary(items)} · {planSummary(items)}</span>
+                <div className="wf-content-toolbar-actions">
+                  <button
+                    type="button"
+                    className="wf-btn btn btn-ghost btn-sm"
+                    onClick={() => fileRef.current?.click()}
+                    disabled={uploading}
+                  >
+                    <ImagePlus size={14} />
                     {uploading ? "收图中" : "图片"}
                   </button>
-                  <button type="button" className="tool-link" onClick={() => setTextOpen(true)}>
-                    <Type size={15} />
+                  <button
+                    type="button"
+                    className="wf-btn btn btn-ghost btn-sm"
+                    onClick={() => setTextOpen(true)}
+                  >
+                    <Type size={14} />
                     文字
                   </button>
                   <button
                     type="button"
-                    className="tool-link is-muted"
+                    className="wf-btn btn btn-ghost btn-sm"
                     onClick={() => setAllModes(items.every((item) => itemMode(item) === "single") ? "merge" : "single")}
                   >
                     {items.every((item) => itemMode(item) === "single") ? "全部合并" : "全部单发"}
                   </button>
-                <button type="button" className="tool-link is-muted" onClick={() => setItems([])}>
-                  清空
-                </button>
-                </>
-              )}
-            </div>
-          </header>
+                  <button
+                    type="button"
+                    className="wf-btn btn btn-ghost btn-sm"
+                    onClick={() => setItems([])}
+                  >
+                    清空
+                  </button>
+                </div>
+              </header>
+            )}
 
           {dragActive && (
             <div className="file-drop-overlay" aria-hidden="true">

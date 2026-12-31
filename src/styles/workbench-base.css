@@ -1,14 +1,18 @@
 /* Wensu workbench base
  *
- * The single source for host chrome tokens and plugin controls. Extracted from
- * the calibrated Codex-style shell (src/styles/shell.css) and settings controls
- * (src/styles/settings.css). Main window and plugin iframes consume this file;
- * plugin code should use the .wf-* primitives instead of re-inventing heights,
- * borders, focus rings or selected states.
+ * The single source for host chrome tokens, the plugin workspace skeleton and
+ * shared controls. Extracted from the calibrated Codex-style shell
+ * (src/styles/shell.css) and settings controls (src/styles/settings.css). Main
+ * window and plugin iframes consume this file; plugin code should use the
+ * .wf-* primitives instead of re-inventing workspace chrome, heights, borders,
+ * focus rings or selected states.
  *
- * Geometry anchors: 30px buttons, 32px fields, 34px underline tabs, 7px radius,
- * 0.13s interaction transitions. Selected states are neutral; blue is reserved
- * for focus and semantic links, never for a generic active tab or button.
+ * Ownership is geometric, not decorative: the host owns the 46px titlebar,
+ * 52px activity rail and any host sidebar; a plugin owns only its workspace.
+ * Geometry anchors: 38px workspace commandbar, 232px workspace sidebar, 30px
+ * buttons, 32px fields, 34px underline tabs, 7px radius, 0.13s interaction
+ * transitions. Selected states are neutral; blue is reserved for focus and
+ * semantic links, never for a generic active tab, row or button.
  */
 
 :root {
@@ -36,6 +40,12 @@
     BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
   --shell-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
+  --wf-commandbar-h: 38px;
+  /* Legacy name consumed by existing plugins. New code uses commandbar. */
+  --wf-topbar-h: var(--wf-commandbar-h);
+  --wf-content-toolbar-h: 36px;
+  --wf-sidebar-width: 232px;
+  --wf-inspector-width: 248px;
   --wf-control-h: 30px;
   --wf-field-h: 32px;
   --wf-tab-h: 34px;
@@ -65,6 +75,7 @@
 :root {
   --wf-canvas: var(--shell-canvas);
   --wf-sidebar: var(--shell-sidebar-bg);
+  --wf-workspace-rail: color-mix(in srgb, var(--shell-sidebar-bg) 55%, var(--shell-canvas));
   --wf-surface: var(--shell-surface);
   --wf-ink: var(--shell-ink);
   --wf-ink-2: var(--shell-ink-2);
@@ -80,7 +91,8 @@
 }
 
 .wf-app,
-.wf-pane {
+.wf-pane,
+.wf-workbench {
   background: var(--wf-canvas);
   color: var(--wf-ink);
   font-family: var(--wf-font);
@@ -88,6 +100,21 @@
   font-weight: 400;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+.wf-app,
+.wf-pane,
+.wf-workbench,
+.wf-app *,
+.wf-app *::before,
+.wf-app *::after,
+.wf-pane *,
+.wf-pane *::before,
+.wf-pane *::after,
+.wf-workbench *,
+.wf-workbench *::before,
+.wf-workbench *::after {
+  box-sizing: border-box;
 }
 
 .wf-toolbar {
@@ -101,6 +128,471 @@
   border: 1px solid var(--wf-border);
   border-radius: var(--wf-radius-card);
   background: var(--wf-surface);
+}
+
+/* ---------- workspace skeleton ---------- */
+
+.wf-workbench {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  grid-template-areas:
+    "commandbar commandbar"
+    "sidebar main";
+  grid-template-columns: var(--wf-sidebar-width) minmax(0, 1fr);
+  grid-template-rows: var(--wf-commandbar-h) minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.wf-workbench.is-single {
+  grid-template-areas:
+    "commandbar"
+    "main";
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.wf-workbench.is-single > .wf-sidebar {
+  display: none;
+}
+
+.wf-workbench.has-dock {
+  grid-template-areas:
+    "commandbar commandbar"
+    "sidebar main"
+    "dock dock";
+  grid-template-rows: var(--wf-commandbar-h) minmax(0, 1fr) auto;
+}
+
+.wf-workbench.is-single.has-dock {
+  grid-template-areas:
+    "commandbar"
+    "main"
+    "dock";
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.wf-commandbar,
+.wf-topbar {
+  display: flex;
+  height: var(--wf-commandbar-h);
+  min-width: 0;
+  grid-area: commandbar;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--wf-border-light);
+  background: var(--wf-surface);
+}
+
+.wf-commandbar-title,
+.wf-topbar-title {
+  max-width: 40%;
+  min-width: 0;
+  flex: 0 1 auto;
+  margin: 0;
+  overflow: hidden;
+  color: var(--wf-ink);
+  font: 600 12.5px/1.25 var(--wf-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-commandbar-context,
+.wf-topbar-context {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--wf-ink-3);
+  font: 400 11px/1.35 var(--wf-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-commandbar-title + .wf-commandbar-context,
+.wf-topbar-title + .wf-topbar-context {
+  padding-left: 9px;
+  border-left: 1px solid var(--wf-border-light);
+}
+
+.wf-commandbar-actions,
+.wf-topbar-actions {
+  display: flex;
+  min-width: 0;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* Secondary toolbar inside .wf-main. It groups controls for the current page
+ * and never creates a second window-like bar: it is shorter, uses the canvas
+ * tone, carries no app/workspace identity and is not sticky. */
+.wf-content-toolbar,
+.wf-subbar {
+  display: flex;
+  min-width: 0;
+  min-height: var(--wf-content-toolbar-h);
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  /* 3.5px + 28px control + 3.5px + 1px border = 36px baseline. */
+  padding: 3.5px 20px;
+  border-bottom: 1px solid var(--wf-border-light);
+  background: var(--wf-canvas);
+  color: var(--wf-ink-2);
+  font: 400 11.5px/1.35 var(--wf-font);
+}
+
+.wf-content-toolbar > :first-child,
+.wf-subbar > :first-child {
+  min-width: 0;
+}
+
+.wf-content-toolbar-title,
+.wf-subbar-title {
+  margin: 0;
+  overflow: hidden;
+  color: var(--wf-ink-2);
+  font: 500 12px/1.3 var(--wf-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-content-toolbar-meta,
+.wf-subbar-meta {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--wf-ink-3);
+  font: 400 11px/1.35 var(--wf-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-content-toolbar-actions,
+.wf-subbar-actions {
+  display: flex;
+  min-width: 0;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+}
+
+.wf-content-toolbar .wf-btn {
+  height: 28px;
+  min-height: 28px;
+}
+
+.wf-content-toolbar .wf-search,
+.wf-content-toolbar .wf-input,
+.wf-content-toolbar .wf-select {
+  height: 28px;
+}
+
+.wf-sidebar {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  grid-area: sidebar;
+  flex-direction: column;
+  overflow: hidden;
+  border-right: 1px solid var(--wf-border);
+  background: var(--wf-workspace-rail);
+}
+
+.wf-sidebar-head,
+.wf-embed-rail-head {
+  display: flex;
+  min-width: 0;
+  min-height: 36px;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  /* 4px + 28px icon button + 4px = 36px baseline. */
+  padding: 4px 10px;
+  color: var(--wf-ink);
+  font: 500 12px/1.3 var(--wf-font);
+}
+
+.wf-sidebar-head > :first-child,
+.wf-embed-rail-head > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-sidebar-search {
+  width: auto;
+  flex: none;
+  margin: 0 10px 8px;
+}
+
+.wf-search.wf-sidebar-search {
+  width: auto;
+}
+
+.wf-sidebar-label {
+  display: flex;
+  height: 24px;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  color: var(--wf-ink-3);
+  font: 500 10.5px/1 var(--wf-font);
+}
+
+.wf-sidebar-nav {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  padding: 0 6px 8px;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.wf-sidebar-row {
+  display: flex;
+  width: 100%;
+  height: 32px;
+  min-width: 0;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--wf-radius);
+  background: transparent;
+  color: var(--wf-ink-2);
+  font: 400 12px/1 var(--wf-font);
+  text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--wf-ease), color var(--wf-ease);
+}
+
+.wf-sidebar-row > svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.wf-sidebar-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-sidebar-row > .wf-sidebar-count {
+  flex: none;
+  margin-left: auto;
+  color: var(--wf-ink-3);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wf-sidebar-row:hover:not(:disabled) {
+  background: var(--wf-hover);
+  color: var(--wf-ink);
+}
+
+.wf-sidebar-row:active:not(:disabled) {
+  background: var(--wf-pressed);
+}
+
+.wf-sidebar-row.is-active,
+.wf-sidebar-row[aria-current="page"] {
+  background: var(--wf-selected);
+  color: var(--wf-ink);
+  font-weight: 500;
+}
+
+.wf-sidebar-row.is-active > .wf-sidebar-count,
+.wf-sidebar-row[aria-current="page"] > .wf-sidebar-count {
+  color: var(--wf-ink-2);
+}
+
+.wf-sidebar-row:focus-visible {
+  outline: 2px solid var(--wf-blue);
+  outline-offset: 1px;
+}
+
+.wf-sidebar-row:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.wf-sidebar-footer {
+  display: flex;
+  min-width: 0;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding: 8px 10px;
+  border-top: 1px solid var(--wf-border-light);
+  color: var(--wf-ink-3);
+  font: 400 11px/1.45 var(--wf-font);
+}
+
+.wf-main {
+  min-width: 0;
+  min-height: 0;
+  grid-area: main;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--wf-surface);
+  scrollbar-gutter: stable;
+}
+
+/* ---------- canvas + inspector/dock ---------- */
+
+.wf-workbench.is-canvas {
+  grid-template-areas:
+    "commandbar"
+    "stage"
+    "dock";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: var(--wf-commandbar-h) minmax(0, 1fr) auto;
+}
+
+.wf-workbench.is-canvas.has-inspector,
+.wf-workbench.is-canvas:has(> .wf-inspector) {
+  grid-template-areas:
+    "commandbar commandbar"
+    "stage inspector"
+    "dock inspector";
+  grid-template-columns: minmax(0, 1fr) var(--wf-inspector-width);
+}
+
+.wf-canvas-stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  grid-area: stage;
+  overflow: hidden;
+  background: var(--wf-canvas);
+}
+
+.wf-inspector {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  grid-area: inspector;
+  flex-direction: column;
+  overflow: auto;
+  border-left: 1px solid var(--wf-border);
+  background: var(--wf-workspace-rail);
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.wf-dock {
+  display: flex;
+  min-width: 0;
+  min-height: 34px;
+  grid-area: dock;
+  align-items: stretch;
+  overflow: hidden;
+  border-top: 1px solid var(--wf-border);
+  background: var(--wf-workspace-rail);
+  color: var(--wf-ink-2);
+  font: 400 11.5px/1.4 var(--wf-font);
+}
+
+/* ---------- host-owned chrome: embedded navigation ---------- */
+
+/* A fixed-page rail rendered inside a host-controlled pane. It is a list
+ * surface, not another application: no commandbar, brand, window frame or
+ * second border around the host's splitter. Use the ordinary sidebar rows. */
+.wf-embed-rail {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--wf-workspace-rail);
+  color: var(--wf-ink);
+}
+
+.wf-embed-rail > .wf-sidebar-nav {
+  padding: 2px 6px 8px;
+}
+
+.wf-page {
+  width: 100%;
+  min-width: 0;
+  padding: 20px 24px 32px;
+}
+
+.wf-page-head {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  margin-bottom: 18px;
+}
+
+.wf-page-head > div {
+  min-width: 0;
+}
+
+.wf-page-head h1,
+.wf-page-head h2 {
+  margin: 0;
+  color: var(--wf-ink);
+  font-family: var(--wf-font);
+  font-weight: 600;
+}
+
+.wf-page-head h1 {
+  font-size: 20px;
+  line-height: 1.3;
+}
+
+.wf-page-head h2 {
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.wf-page-head p {
+  max-width: 72ch;
+  margin: 5px 0 0;
+  color: var(--wf-ink-3);
+  font: 400 12px/1.55 var(--wf-font);
+}
+
+.wf-workspace-section {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 12px;
+}
+
+.wf-workspace-section + .wf-workspace-section {
+  margin-top: 20px;
+}
+
+.wf-workspace-section > h2 {
+  margin: 0;
+  color: var(--wf-ink);
+  font: 600 13.5px/1.35 var(--wf-font);
 }
 
 /* ---------- fields ---------- */
@@ -229,6 +721,7 @@
   border-radius: 4px;
   background: transparent;
   color: var(--wf-ink-3);
+  cursor: pointer;
 }
 
 .wf-search-clear:hover {
@@ -268,6 +761,7 @@
   color: var(--wf-ink-2);
   font: 400 12px/1 var(--wf-font);
   white-space: nowrap;
+  cursor: pointer;
   transition: background-color var(--wf-ease), border-color var(--wf-ease), color var(--wf-ease), opacity var(--wf-ease);
 }
 
@@ -343,6 +837,7 @@
   border-radius: var(--wf-radius);
   background: transparent;
   color: var(--wf-ink-3);
+  cursor: pointer;
   transition: background-color var(--wf-ease), color var(--wf-ease), border-color var(--wf-ease);
 }
 
@@ -389,6 +884,7 @@
   color: var(--wf-ink-3);
   font: 400 12.5px/1 var(--wf-font);
   white-space: nowrap;
+  cursor: pointer;
   transition: color var(--wf-ease), background-color var(--wf-ease);
 }
 
@@ -433,6 +929,7 @@
   color: var(--wf-ink-3);
   font: 400 11.5px/1 var(--wf-font);
   white-space: nowrap;
+  cursor: pointer;
   transition: background-color var(--wf-ease), color var(--wf-ease), box-shadow var(--wf-ease);
 }
 
@@ -471,6 +968,7 @@
   color: var(--wf-ink-2);
   font: 400 12px/1 var(--wf-font);
   text-align: left;
+  cursor: pointer;
 }
 
 .wf-menu > button:hover:not(:disabled) {
@@ -570,7 +1068,69 @@
   .wf-textarea,
   .wf-search,
   .wf-tab,
+  .wf-sidebar-row,
   .wf-seg > button {
     transition-duration: 0.01ms;
+  }
+}
+
+@media (max-width: 680px) {
+  .wf-workbench:not(.is-single):not(.is-canvas) {
+    grid-template-areas:
+      "commandbar"
+      "sidebar"
+      "main";
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--wf-commandbar-h) auto minmax(0, 1fr);
+  }
+
+  .wf-workbench.has-dock:not(.is-single):not(.is-canvas) {
+    grid-template-areas:
+      "commandbar"
+      "sidebar"
+      "main"
+      "dock";
+    grid-template-rows: var(--wf-commandbar-h) auto minmax(0, 1fr) auto;
+  }
+
+  .wf-workbench.is-single.has-dock:not(.is-canvas) {
+    grid-template-areas:
+      "commandbar"
+      "main"
+      "dock";
+    grid-template-rows: var(--wf-commandbar-h) minmax(0, 1fr) auto;
+  }
+
+  .wf-workbench:not(.is-single):not(.is-canvas) > .wf-sidebar {
+    max-height: min(34vh, 220px);
+    border-right: 0;
+    border-bottom: 1px solid var(--wf-border);
+  }
+
+  .wf-workbench.is-canvas.has-inspector,
+  .wf-workbench.is-canvas:has(> .wf-inspector) {
+    grid-template-areas:
+      "commandbar"
+      "stage"
+      "dock"
+      "inspector";
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--wf-commandbar-h) minmax(0, 1fr) auto auto;
+  }
+
+  .wf-workbench.is-canvas > .wf-inspector {
+    max-height: min(32vh, 210px);
+    border-top: 1px solid var(--wf-border);
+    border-left: 0;
+  }
+
+  .wf-commandbar,
+  .wf-topbar {
+    gap: 8px;
+    padding: 0 10px;
+  }
+
+  .wf-page {
+    padding: 16px 14px 28px;
   }
 }

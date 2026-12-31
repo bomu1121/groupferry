@@ -52,7 +52,7 @@ export function Button({
   return (
     <button
       type={props.type ?? "button"}
-      className={cn("btn", `btn-${variant}`, `btn-${size}`, className)}
+      className={cn("wf-btn", "btn", `btn-${variant}`, `btn-${size}`, className)}
       {...props}
     >
       {children}
@@ -69,7 +69,7 @@ export function IconButton({
   return (
     <button
       type={props.type ?? "button"}
-      className={cn("icon-btn", className)}
+      className={cn("wf-icon-btn", "icon-btn", className)}
       aria-label={label}
       title={label}
       {...props}

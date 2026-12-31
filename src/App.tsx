@@ -3,12 +3,8 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import {
   CheckCircle2,
   Clock3,
-  History,
-  Images,
   PanelLeftClose,
   PanelLeftOpen,
-  Send,
-  UsersRound,
   X,
   XCircle
 } from "lucide-react";
@@ -20,6 +16,7 @@ import { SendPage } from "./pages/SendPage";
 import { HarvestPage } from "./pages/HarvestPage";
 import { RecordsPage } from "./pages/RecordsPage";
 import { GroupsPage } from "./pages/GroupsPage";
+import { pageNavigation } from "./components/PageNavigation";
 
 type ToastKind = "success" | "error" | "info";
 
@@ -29,17 +26,17 @@ interface Toast {
   kind: ToastKind;
 }
 
-const PAGE_TABS = [
-  { key: "send" as const, label: "转发", icon: Send, shortcut: "1" },
-  { key: "harvest" as const, label: "拾图", icon: Images, shortcut: "2" },
-  { key: "records" as const, label: "记录", icon: History, shortcut: "3" },
-  { key: "groups" as const, label: "群", icon: UsersRound, shortcut: "4" }
-];
+const PAGE_LABELS: Record<ViewKey, string> = {
+  send: "转发",
+  harvest: "拾图",
+  records: "记录",
+  groups: "群"
+};
 
-const SIDEBAR_WIDTH_KEY = "groupferry.shell.sidebar.width";
+const SIDEBAR_WIDTH_KEY = "groupferry.shell.sidebar.width.v2";
 const SIDEBAR_MIN = 220;
 const SIDEBAR_MAX = 380;
-const SIDEBAR_DEFAULT = 256;
+const SIDEBAR_DEFAULT = 232;
 
 function initialView(): ViewKey {
   if (window.location.hash.includes("records")) return "records";
@@ -85,7 +82,8 @@ export default function App() {
     setSidebarOpen(false);
   }, []);
 
-  const bodyStyle = {
+  const shellStyle = {
+    "--wf-sidebar-width": `${sidebarWidth}px`,
     "--shell-sidebar-width": `${sidebarWidth}px`
   } as CSSProperties;
 
@@ -97,13 +95,17 @@ export default function App() {
     }, kind === "error" ? 6200 : 3200);
   }, []);
 
-  const paintedRef = useRef(false);
-  const painted = useCallback(() => {
-    if (paintedRef.current) return;
-    paintedRef.current = true;
-    // The host keeps its quiet boot until the first real dashboard frame is
-    // ready, so opening the plugin never flashes an empty shell.
-    requestAnimationFrame(() => pane.markPainted());
+  // The shell is complete on the first commit. Dashboard data arriving later
+  // only feeds metrics; pages render their own local QuietLoad placeholders.
+  useEffect(() => {
+    pane.markPainted();
+  }, []);
+
+  const hydratedRef = useRef(false);
+  const hydrated = useCallback(() => {
+    if (hydratedRef.current) return;
+    hydratedRef.current = true;
+    pane.markHydrated();
   }, []);
 
   const refreshDashboard = useCallback(async () => {
@@ -114,9 +116,9 @@ export default function App() {
     } catch (error) {
       setBootError(error instanceof Error ? error.message : "无法连接控制台");
     } finally {
-      painted();
+      hydrated();
     }
-  }, [painted]);
+  }, [hydrated]);
 
   useEffect(() => {
     void refreshDashboard();
@@ -206,11 +208,6 @@ export default function App() {
   };
 
   const liveAgents = dashboard?.online_live_agents ?? 0;
-  const connectionTone = !dashboard
-    ? "is-pending"
-    : dashboard.allow_live_send && liveAgents > 0
-      ? "is-online"
-      : "is-offline";
   const connectionLabel = !dashboard
     ? "正在连接"
     : !dashboard.allow_live_send
@@ -218,6 +215,7 @@ export default function App() {
       : liveAgents > 0
         ? "执行端在线"
         : "执行端离线";
+  const nav = pageNavigation(view, dashboard, navigate);
 
   const startSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -247,53 +245,21 @@ export default function App() {
   return (
     <div
       className={cn(
-        "shell-app gf-workbench",
+        "wf-workbench gf-workbench",
         `is-view-${view}`,
         !sidebarOpen && "is-sidebar-collapsed"
       )}
+      style={shellStyle}
       data-view={view}
     >
-      <header className="shell-titlebar">
-        <nav className="pane-tabs" aria-label="群渡页面">
-          {PAGE_TABS.map((tab) => {
-            const Icon = tab.icon;
-            const active = view === tab.key;
-            const count =
-              tab.key === "records"
-                ? dashboard?.pending_batches ?? 0
-                : tab.key === "harvest"
-                  ? dashboard?.harvest_new ?? 0
-                  : 0;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                className={cn("pane-tab", active && "is-active")}
-                aria-current={active ? "page" : undefined}
-                title={`${tab.label} (Ctrl+${tab.shortcut})`}
-                onClick={() => navigate(tab.key)}
-              >
-                <Icon size={14} strokeWidth={1.8} />
-                <span>{tab.label}</span>
-                {count > 0 && <span className="pane-tab-count">{count > 99 ? "99+" : count}</span>}
-              </button>
-            );
-          })}
-        </nav>
+      <header className="wf-commandbar">
+        <h1 className="wf-commandbar-title">{PAGE_LABELS[view]}</h1>
+        <span className="wf-commandbar-context">{connectionLabel}</span>
 
-        <div className="pane-toolbar-right">
+        <div className="wf-commandbar-actions pane-toolbar-right">
           <button
             type="button"
-            className={cn("shell-conn", connectionTone)}
-            onClick={() => navigate("groups")}
-            title="查看执行端与微信状态"
-          >
-            <span className="shell-conn-dot" />
-            <span>{connectionLabel}</span>
-          </button>
-          <button
-            type="button"
-            className="shell-icon-btn"
+            className="wf-icon-btn shell-icon-btn"
             aria-label={sidebarOpen ? "收起侧栏" : "展开侧栏"}
             title={sidebarOpen ? "收起侧栏 (Ctrl+B)" : "展开侧栏 (Ctrl+B)"}
             onClick={toggleSidebar}
@@ -304,84 +270,86 @@ export default function App() {
 
       </header>
 
-      <div className="shell-body" style={bodyStyle}>
-        {view === "send" && (
-          <SendPage
-            dashboard={dashboard}
-            notify={notify}
-            onOpenGroups={() => navigate("groups")}
-            onOpenRecords={() => navigate("records")}
-            initialDraftId={forwardDraftId}
-            onDraftConsumed={() => setForwardDraftId(null)}
-          />
-        )}
-        {view === "harvest" && (
-          <HarvestPage
-            dashboard={dashboard}
-            notify={notify}
-            refreshDashboard={refreshDashboard}
-            onForward={(draftId) => {
-              setForwardDraftId(draftId);
-              navigate("send");
-            }}
-          />
-        )}
-        {view === "records" && (
-          <RecordsPage
-            dashboard={dashboard}
-            notify={notify}
-            refreshDashboard={refreshDashboard}
-          />
-        )}
-        {view === "groups" && (
-          <GroupsPage
-            dashboard={dashboard}
-            notify={notify}
-            refreshDashboard={refreshDashboard}
-          />
-        )}
+      {view === "send" && (
+        <SendPage
+          nav={nav}
+          dashboard={dashboard}
+          notify={notify}
+          onOpenGroups={() => navigate("groups")}
+          onOpenRecords={() => navigate("records")}
+          initialDraftId={forwardDraftId}
+          onDraftConsumed={() => setForwardDraftId(null)}
+        />
+      )}
+      {view === "harvest" && (
+        <HarvestPage
+          nav={nav}
+          dashboard={dashboard}
+          notify={notify}
+          refreshDashboard={refreshDashboard}
+          onForward={(draftId) => {
+            setForwardDraftId(draftId);
+            navigate("send");
+          }}
+        />
+      )}
+      {view === "records" && (
+        <RecordsPage
+          nav={nav}
+          dashboard={dashboard}
+          notify={notify}
+          refreshDashboard={refreshDashboard}
+        />
+      )}
+      {view === "groups" && (
+        <GroupsPage
+          nav={nav}
+          dashboard={dashboard}
+          notify={notify}
+          refreshDashboard={refreshDashboard}
+        />
+      )}
 
-        {sidebarOpen && (
-          <button
-            type="button"
-            className="gf-scrim"
-            aria-label="收起侧栏"
-            onClick={closeSidebar}
-          />
-        )}
+      {sidebarOpen && (
+        <button
+          type="button"
+          className="gf-scrim"
+          aria-label="收起侧栏"
+          onClick={closeSidebar}
+        />
+      )}
 
-        {sidebarOpen && (
-          <div
-            className="shell-sidebar-resizer"
-            style={{ left: "var(--shell-sidebar-width)" }}
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="调整侧栏宽度"
-            aria-valuemin={SIDEBAR_MIN}
-            aria-valuemax={SIDEBAR_MAX}
-            aria-valuenow={Math.round(sidebarWidth)}
-            tabIndex={0}
-            title="拖动调整宽度，双击复位"
-            onPointerDown={startSidebarResize}
-            onPointerMove={moveSidebarResize}
-            onPointerUp={endSidebarResize}
-            onPointerCancel={endSidebarResize}
-            onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT)}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowLeft") {
-                event.preventDefault();
-                setSidebarWidth((width) => Math.max(SIDEBAR_MIN, width - 8));
-              } else if (event.key === "ArrowRight") {
-                event.preventDefault();
-                setSidebarWidth((width) => Math.min(SIDEBAR_MAX, width + 8));
-              } else if (event.key === "Home") {
-                event.preventDefault();
-                setSidebarWidth(SIDEBAR_DEFAULT);
-              }
-            }}
-          />
-        )}
-      </div>
+      {sidebarOpen && (
+        <div
+          className="shell-sidebar-resizer"
+          style={{ left: "var(--wf-sidebar-width)" }}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整侧栏宽度"
+          aria-valuemin={SIDEBAR_MIN}
+          aria-valuemax={SIDEBAR_MAX}
+          aria-valuenow={Math.round(sidebarWidth)}
+          tabIndex={0}
+          title="拖动调整宽度，双击复位"
+          onPointerDown={startSidebarResize}
+          onPointerMove={moveSidebarResize}
+          onPointerUp={endSidebarResize}
+          onPointerCancel={endSidebarResize}
+          onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT)}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              setSidebarWidth((width) => Math.max(SIDEBAR_MIN, width - 8));
+            } else if (event.key === "ArrowRight") {
+              event.preventDefault();
+              setSidebarWidth((width) => Math.min(SIDEBAR_MAX, width + 8));
+            } else if (event.key === "Home") {
+              event.preventDefault();
+              setSidebarWidth(SIDEBAR_DEFAULT);
+            }
+          }}
+        />
+      )}
 
       {bootError && (
         <div className="boot-error" role="alert">

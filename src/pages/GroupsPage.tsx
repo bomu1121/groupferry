@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import {
   ChevronRight,
   CircleAlert,
@@ -24,7 +25,6 @@ import type { Dashboard, TargetGroup, WeChatLocalStatus } from "../types";
 import { cn, relativeTime } from "../utils";
 import { humanizeGroupSyncError, resolveSyncAvailability } from "../lib/syncAvailability";
 import {
-  Badge,
   Button,
   EmptyState,
   GroupAvatar,
@@ -39,10 +39,12 @@ type Notify = (message: string, kind?: "success" | "error" | "info") => void;
 type GroupFilter = "all" | "enabled" | "disabled";
 
 export function GroupsPage({
+  nav,
   dashboard,
   notify,
   refreshDashboard
 }: {
+  nav?: ReactNode;
   dashboard: Dashboard | null;
   notify: Notify;
   refreshDashboard: () => Promise<void>;
@@ -544,10 +546,10 @@ export function GroupsPage({
 
   return (
     <>
-      <aside className="shell-sidebar" aria-label="运行环境">
+      <aside className="wf-sidebar shell-sidebar" aria-label="运行环境">
         <div className="shell-sidebar-inner">
-          <div className="side-nav">
-            <div className="side-head">
+          {nav}
+          <div className="wf-sidebar-head side-head">
               <div className="side-title-row">
                 <span className="side-title">运行环境</span>
                 <span
@@ -570,7 +572,7 @@ export function GroupsPage({
               </IconButton>
             </div>
 
-            <div className="side-scroll">
+            <div className="wf-sidebar-nav side-scroll">
               <section className="runner-overview" aria-label="执行端概况">
                 <div className="runner-overview-head">
                   <span className={cn("runner-state-mark", runnerOnline || relayAgentOnline ? "is-on" : "")}>
@@ -642,7 +644,7 @@ export function GroupsPage({
               </details>
             </div>
 
-            <div className="side-foot">
+            <div className="wf-sidebar-footer side-foot">
               <div className={cn("side-runtime-foot", online && loginLoggedIn ? "is-on" : "is-off")}>
                 <span className="status-dot" />
                 <span>
@@ -653,27 +655,14 @@ export function GroupsPage({
                       : "执行端在线，微信状态待确认"}
                 </span>
               </div>
-            </div>
           </div>
         </div>
       </aside>
 
-      <main className="shell-main">
+      <main className="wf-main shell-main">
         <div className="shell-main-frame">
           <div className="shell-view">
             <div className="view-scroll">
-              <header className="view-head">
-                <div>
-                  <h1>群</h1>
-                </div>
-                <div className="view-actions groups-head-summary">
-                  <Badge tone={enabledCount ? "green" : "neutral"} dot>
-                    {enabledCount} 个可发送
-                  </Badge>
-                  <span className="quiet-count">{groups.length} 个群</span>
-                </div>
-              </header>
-
               <div className="view-body groups-body">
                 <section className="runtime-bar" aria-label="运行状态">
                   <div className="runtime-item">
@@ -817,10 +806,10 @@ export function GroupsPage({
                 ) : null}
 
                 <section className="groups-workspace" aria-label="群管理">
-                  <div className="groups-toolbar">
+                  <div className="wf-content-toolbar groups-toolbar">
                     <div className="groups-toolbar-title">
                       <strong>群列表</strong>
-                      <span>
+                      <span className="wf-content-toolbar-meta">
                         {filteredGroups.length}
                         {filteredGroups.length !== groups.length ? ` / ${groups.length}` : ""} 个
                       </span>
@@ -839,7 +828,7 @@ export function GroupsPage({
                         </button>
                       ) : null}
                     </label>
-                    <div className="groups-filter" role="group" aria-label="筛选群">
+                    <div className="wf-seg groups-filter" role="group" aria-label="筛选群">
                       {([
                         ["all", "全部", groups.length],
                         ["enabled", "启用", enabledCount],

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import {
   Check,
   EyeOff,
@@ -21,11 +22,13 @@ import { QuietLoad } from "../lib/quiet-load";
 type Notify = (message: string, kind?: "success" | "error" | "info") => void;
 
 export function HarvestPage({
+  nav,
   dashboard,
   notify,
   refreshDashboard,
   onForward
 }: {
+  nav?: ReactNode;
   dashboard: Dashboard | null;
   notify: Notify;
   refreshDashboard: () => Promise<void>;
@@ -262,10 +265,10 @@ export function HarvestPage({
 
   return (
     <>
-      <aside className="shell-sidebar" aria-label="盯群">
+      <aside className="wf-sidebar shell-sidebar" aria-label="盯群">
         <div className="shell-sidebar-inner">
-          <div className="side-nav">
-            <div className="side-head">
+          {nav}
+          <div className="wf-sidebar-head side-head">
               <div className="side-title-row">
                 <span className="side-title">盯群</span>
                 <span className="status-dot tone-blue" />
@@ -273,7 +276,7 @@ export function HarvestPage({
               </div>
             </div>
 
-            <div className="side-scroll">
+            <div className="wf-sidebar-nav side-scroll">
               <div className="watch-auto">
                 <div className="watch-auto-copy">
                   <strong>自动巡群</strong>
@@ -351,7 +354,7 @@ export function HarvestPage({
               )}
             </div>
 
-            <div className="side-foot">
+            <div className="wf-sidebar-footer side-foot">
               <div className={cn("harvest-side-status", online ? "is-on" : "is-off")}>
                 <span className="status-dot" />
                 {online ? "执行端在线" : "执行端离线"}
@@ -364,21 +367,21 @@ export function HarvestPage({
                 <RefreshCw size={14} className={scanning ? "spin" : undefined} />
                 {scanning ? "正在排队" : "立即巡一遍"}
               </Button>
-            </div>
           </div>
         </div>
       </aside>
 
-      <main className="shell-main">
+      <main className="wf-main shell-main">
         <div className="shell-main-frame">
           <div className="shell-view">
             <div className="view-scroll">
-              <header className="view-head harvest-head">
-                <div>
-                  <h1>拾图</h1>
-                </div>
-                <div className="view-actions harvest-actions">
-                  <div className="harvest-seg" role="group" aria-label="筛图">
+              <header className="wf-content-toolbar">
+                <span className="wf-content-toolbar-title">{title}</span>
+                <span className="wf-content-toolbar-meta">
+                  {stats?.new ?? 0} 张新图 · 共 {stats?.total ?? 0} 张
+                </span>
+                <div className="wf-content-toolbar-actions">
+                  <div className="wf-seg" role="group" aria-label="筛图">
                     <button
                       type="button"
                       className={cn(scope === "all" && "is-active")}

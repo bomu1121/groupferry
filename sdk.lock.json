@@ -1,5 +1,5 @@
 {
-  "version": "1.2.0",
-  "sha256": "4e20c9984765ad6dd934992d7b2ff03c6e60b4997dda1eee0bb61f6e5bfd9794",
+  "version": "1.3.0",
+  "sha256": "bd4331498bb1aad1c2e9bc569bd4faa55829a7aa8c091fdd837cc6ce6e282868",
   "source": "margin/plugin-sdk/wensu-pane.ts"
 }

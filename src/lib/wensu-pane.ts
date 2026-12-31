@@ -3,10 +3,10 @@
 // SDK_VERSION tracks this file, not the host app version. Host `apiVersion: 2`
 // accepts SDK 1.x; the host's tools/sync-plugin-sdk.mjs writes sdk.lock.json
 // beside every plugin copy so CI can detect a hand-edited or stale SDK.
-export const SDK_VERSION = '1.2.0'
+export const SDK_VERSION = '1.3.0'
 //
 // The host loads a panel in an iframe, then speaks a small `pane:` protocol:
-//   iframe -> host  pane:ready | pane:painted | pane:rpc | pane:cancel | pane:close
+//   iframe -> host  pane:ready | pane:painted | pane:hydrated | pane:rpc | pane:cancel | pane:close
 //   host -> iframe  pane:theme | pane:active | pane:rpc-progress | pane:rpc-result
 // Capability ids and the methods they allow are declared in plugin.json.
 
@@ -94,6 +94,8 @@ export function createPaneClient(options: PaneClientOptions = {}) {
   let sequence = 0
   let currentTheme: PaneTheme | null = null
   let readyResolve: ((theme: PaneTheme) => void) | null = null
+  let painted = false
+  let hydrated = false
 
   function post(message: Record<string, unknown>): void {
     if (!isEmbedded()) return
@@ -178,9 +180,30 @@ export function createPaneClient(options: PaneClientOptions = {}) {
     })
   }
 
-  /** Signals that the first real frame is on screen; hides the host skeleton. */
+  /**
+   * Signals that the real panel shell is on screen. The host removes its boot
+   * overlay after this message; data loading stays inside the plugin with
+   * QuietLoad. Idempotent and deferred two frames so callers cannot race the
+   * first React/Preact commit.
+   */
   function markPainted(): void {
-    post({ type: 'pane:painted' })
+    if (painted) return
+    painted = true
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => post({ type: 'pane:painted' }))
+    })
+  }
+
+  /**
+   * Signals that the first real data is rendered. Used only for metrics and
+   * diagnostics; it never controls whether the host overlay is visible.
+   */
+  function markHydrated(): void {
+    if (hydrated) return
+    hydrated = true
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => post({ type: 'pane:hydrated' }))
+    })
   }
 
   function close(): void {
@@ -318,6 +341,7 @@ export function createPaneClient(options: PaneClientOptions = {}) {
   return {
     ready,
     markPainted,
+    markHydrated,
     close,
     call,
     onTheme,
